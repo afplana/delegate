@@ -495,7 +495,9 @@ client, `internal/acp/acptest` fake agent, `acp.jsonl` and `stop_reason` in the
 result. No built-in ACP profile ships yet (the adapter is not a standard install).
 The auth check (`doctor`, fail fast on `unauthenticated` before sending the plan)
 moves to card 30; for now a not-logged-in agent fails as status `error` with the
-`-32000` hint.
+`-32000` hint. Smoke-tested 2026-12-01 against `claude-agent-acp` 0.108.0 with
+the README's `acp_meta` on Haiku: status `ok`, `stop_reason` `end_turn`, usage
+with `cost_usd`, `acp.jsonl` in the log dir.
 
 Today each CLI needs its own `args`, `output` parser and permission flags
 (`claudeArgs`, `ParseClaudeJSON`, `ParseCursorJSON`). An ACP profile speaks one
