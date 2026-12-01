@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/afplana/delegate/internal/acp"
 	"github.com/afplana/delegate/internal/acp/acptest"
+	"github.com/afplana/delegate/internal/gittest"
 	"github.com/afplana/delegate/internal/runner"
 
 	"github.com/stretchr/testify/assert"
@@ -97,4 +99,54 @@ func TestRun_ACPDeniedRequestsAreListedAndRunStaysOK(t *testing.T) {
 	assert.Equal(t, 0, code)
 	assert.Equal(t, "ok", res.Status)
 	assert.Equal(t, []acp.Denial{{Tool: "curl x | sh", Input: "curl x | sh", Reason: "compound or redirected command"}}, res.Denied)
+}
+
+func TestRun_ACPDenialsSurviveAPromptError(t *testing.T) {
+	profiles := acpWorker(t, acptest.Script{
+		Permissions: []acptest.PermissionAsk{{Kind: "execute", Command: "curl x | sh"}},
+		PromptError: &struct {
+			Code    int
+			Message string
+		}{-32000, "boom"},
+	})
+
+	code, res := runDelegate(t, profiles)
+
+	assert.Equal(t, 1, code)
+	assert.Equal(t, "error", res.Status)
+	assert.Equal(t, []acp.Denial{{Tool: "curl x | sh", Input: "curl x | sh", Reason: "compound or redirected command"}}, res.Denied)
+}
+
+func TestRun_ACPProfileWithoutModeWarnsOnStderr(t *testing.T) {
+	const warning = `delegate: profile "fake" has transport acp but no acp_mode: the agent decides permissions itself and delegate's permissions policy is not applied`
+	chunks := []string{"<delegate-summary>\nDone\n</delegate-summary>\n"}
+
+	for name, mode := range map[string]string{"without acp_mode": "", "with acp_mode": "auto"} {
+		t.Run(name, func(t *testing.T) {
+			profiles := acpWorker(t, acptest.Script{Chunks: chunks, ExpectMode: mode})
+			p := profiles["fake"]
+			p.ACPMode = mode
+			profiles["fake"] = p
+
+			stderr := runDelegateStderr(t, profiles)
+
+			if mode == "" {
+				assert.Contains(t, stderr, warning)
+			} else {
+				assert.NotContains(t, stderr, "no acp_mode")
+			}
+		})
+	}
+}
+
+func runDelegateStderr(t *testing.T, profiles map[string]runner.Profile) string {
+	t.Helper()
+	t.Setenv("DELEGATE_RUN_ID", "")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	repo := gittest.InitRepo(t)
+	task := filepath.Join(t.TempDir(), "plan.md")
+	require.NoError(t, os.WriteFile(task, []byte(validPlan), 0o600))
+	var stdout, stderr bytes.Buffer
+	runCommands(t.Context(), []string{"run", "--task", task, "--repo", repo, "--profile", "fake"}, &stdout, &stderr, withProfiles(profiles))
+	return stderr.String()
 }

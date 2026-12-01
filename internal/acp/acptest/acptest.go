@@ -27,7 +27,8 @@ type Script struct {
 	CacheWriteTokens int64
 	// CostUSD, when set, is sent in a usage_update.
 	CostUSD *float64
-	// PromptError makes session/prompt fail with this JSON-RPC error.
+	// PromptError makes session/prompt fail with this JSON-RPC error, after the
+	// Permissions have been asked.
 	PromptError *struct {
 		Code    int
 		Message string
@@ -174,9 +175,6 @@ func (a *agent) chunk(text string) error {
 
 func (a *agent) prompt(id json.RawMessage) error {
 	s := a.s
-	if s.PromptError != nil {
-		return a.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": s.PromptError.Code, "message": s.PromptError.Message}})
-	}
 	if err := a.update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{}}); err != nil {
 		return err
 	}
@@ -189,6 +187,9 @@ func (a *agent) prompt(id json.RawMessage) error {
 		if err := a.askPermissionFor(ask); err != nil {
 			return err
 		}
+	}
+	if s.PromptError != nil {
+		return a.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": s.PromptError.Code, "message": s.PromptError.Message}})
 	}
 	if a.mode != "" {
 		if err := a.chunk("mode=" + a.mode + "\n"); err != nil {

@@ -142,6 +142,18 @@ permissions:
 - File edits (`edit`, `delete`, `move`): allowed only when every path is inside the workdir
   (relative paths resolve against it; symlinks are resolved on both sides, because the agent
   reports resolved paths). Writes outside the workdir are denied whatever the policy says.
+  Writes to `.git` are always denied too (reason `writes to git metadata: <path>`): a path
+  whose relative path, after symlink resolution, has `.git` as any component, in any case
+  (macOS and Windows file systems ignore case, so `.GIT/hooks` is `.git/hooks`) (`.git`,
+  `.git/hooks/pre-commit`, `sub/.git/config`). With `--in-place` the workdir is the user's
+  own repo, and a hook written there runs on their next commit. `gitignore.txt` and
+  `.github/` are not `.git`.
+- Without `acp_mode` on an ACP profile, delegate prints one line to stderr
+  (`delegate: profile "<name>" has transport acp but no acp_mode: ...`) because the agent
+  then decides permissions itself and this policy is not applied.
+- A subagent (the Agent tool) is reported as kind `think` and allowed, and its own tool
+  calls still come to delegate as permission requests (verified 2026-12-01,
+  claude-agent-acp 0.108.0: a subagent's `touch` outside the allow list was denied).
 - `read`, `search`, `think` are allowed. Every other kind (`fetch`, `switch_mode`, `other`)
   is denied.
 - Default `allow`: the shell patterns of the Claude exec allow-list (`claudeAllowedTools`

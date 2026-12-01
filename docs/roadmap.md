@@ -549,7 +549,8 @@ tool call. delegate answers from one policy instead of per-CLI flags like
 
 - Policy in the user config only (a repo must not widen it):
   `permissions: {allow: ["go *", "make *", "git commit *"], deny: [...]}`;
-  default: deny everything except file edits inside the workdir.
+  ~~default: deny everything except file edits inside the workdir.~~
+  (superseded: the default is the Claude exec allow-list)
 - Deny wins over allow; anything unmatched is denied and listed in the result
   as `"denied": [{"tool": ..., "input": ...}]` so the planner sees why a
   worker could not run tests.

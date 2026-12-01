@@ -41,8 +41,14 @@ func Decide(p Policy, workdir string, r Request) (allow bool, reason string) {
 			return false, "writes outside the workdir (the request names no path)"
 		}
 		for _, path := range r.Paths {
-			if !insideDir(workdir, path) {
+			rel, ok := relInside(workdir, path)
+			if !ok {
 				return false, "writes outside the workdir: " + path
+			}
+			// EqualFold: macOS and Windows file systems ignore case by default,
+			// so .GIT/hooks is .git/hooks there.
+			if slices.ContainsFunc(strings.Split(rel, string(filepath.Separator)), func(c string) bool { return strings.EqualFold(c, ".git") }) {
+				return false, "writes to git metadata: " + path
 			}
 		}
 		return true, ""
@@ -100,9 +106,9 @@ func matchPattern(pattern, cmd string) bool {
 	return strings.HasSuffix(cmd, last)
 }
 
-// insideDir reports whether path is workdir or below it, resolving symlinks on
-// both sides.
-func insideDir(workdir, path string) bool {
+// relInside reports whether path is workdir or below it, resolving symlinks on
+// both sides, and returns path relative to workdir ("." for workdir itself).
+func relInside(workdir, path string) (string, bool) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(workdir, path)
 	}
@@ -110,9 +116,12 @@ func insideDir(workdir, path string) bool {
 	target := resolveExisting(path)
 	rel, err := filepath.Rel(base, target)
 	if err != nil || filepath.IsAbs(rel) {
-		return false
+		return "", false
 	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return rel, true
 }
 
 // resolveExisting resolves symlinks of the longest existing ancestor of p and
@@ -157,15 +166,16 @@ func requestFrom(params json.RawMessage) Request {
 	_ = json.Unmarshal(params, &p)
 	tc := p.ToolCall
 	r := Request{Kind: tc.Kind, Title: tc.Title, Command: tc.RawInput.Command}
-	for _, l := range tc.Locations {
-		if l.Path != "" {
-			r.Paths = append(r.Paths, l.Path)
-		}
-	}
-	for _, path := range []string{tc.RawInput.FilePath, tc.RawInput.Path, tc.RawInput.NotebookPath} {
-		if path != "" {
+	add := func(path string) {
+		if path != "" && !slices.Contains(r.Paths, path) {
 			r.Paths = append(r.Paths, path)
 		}
 	}
+	for _, l := range tc.Locations {
+		add(l.Path)
+	}
+	add(tc.RawInput.FilePath)
+	add(tc.RawInput.Path)
+	add(tc.RawInput.NotebookPath)
 	return r
 }
