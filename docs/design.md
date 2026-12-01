@@ -86,6 +86,44 @@ prompt out of `ps`. Arg profiles get an empty stdin, so a worker that reads it n
 Codex and Gemini have no built-in profile: they cannot be run on the work laptop, and a
 built-in needs flags that were really run. Add them in the user file once verified.
 
+### ACP transport spike (card 29, 2026-11-30)
+
+Ran `@agentclientprotocol/claude-agent-acp` 0.108.0 (Claude Code 2.1.322, Haiku) by hand
+over stdio: `initialize` → `session/new` → `session/prompt` in a temp git repo, every
+message logged. The worker answered three isolation questions and wrote one file.
+
+- **Outcome.** Success is the `session/prompt` response with `stopReason: "end_turn"`.
+  The spec also defines `max_tokens`, `max_turn_requests`, `refusal` and `cancelled`;
+  none were seen. Planned mapping: `end_turn` → `ok` (then the `<delegate-summary>` /
+  `<delegate-question>` blocks decide `needs_input`, as today), `cancelled` after our own
+  `session/cancel` → `timeout`, the other three → `failed`.
+- **Auth.** Not logged in fails as JSON-RPC error `-32000 Authentication required`, not a
+  `stopReason`. Before any prompt the adapter already sends
+  `auth/status_update {"state":"unauthenticated"}`, and `initialize` offers no
+  `authMethods`: delegate cannot log in, but can fail fast after `session/new` and before
+  sending the plan.
+- **Tokens** come in the prompt response, `result.usage` (a standard ACP field):
+  `inputTokens`, `outputTokens`, `cachedReadTokens`, `cachedWriteTokens`, `totalTokens`.
+  Caching dominates: one run had 4 uncached input tokens against 31 983 cached reads.
+  `result._meta.quota.model_usage` reports about 2 000 more tokens than `result.usage`
+  (likely the session-title side call; unverified).
+- **Cost** is only in `session/update` `usage_update` notifications, as
+  `cost: {"amount": 0.00276, "currency": "USD"}` on the last one, not in the response.
+  Whether it is cumulative over several prompts is unverified (one prompt per run).
+- **Isolation.** By default the adapter loads user settings, skills and plugins
+  (`settingSources` user, project, local) and uses Opus. `session/new` can override its
+  SDK options through `_meta.claudeCode.options`; with
+  `{"model": "haiku", "settingSources": ["project"], "extraArgs": {"strict-mcp-config": null}}`
+  the worker saw no output style, no `mcp__` tools, no user CLAUDE.md and 0 user skills.
+  Organization-level instructions still reach it (account-side, not a setting). The
+  override is specific to this adapter, so each ACP profile carries its own.
+- **Permissions.** Default permission mode is `auto`: the write ran without a
+  `session/request_permission`. Card 30 sets the mode explicitly instead of relying on it.
+- **Updates seen:** `agent_message_chunk`, `tool_call` / `tool_call_update` (with `kind`,
+  e.g. `edit`, and `locations[].path`), `usage_update` (context `used`/`size`, rate-limit
+  state in `_meta`), `session_info_update` (title), `available_commands_update`.
+- The adapter also supports `loadSession` and session resume (card 32).
+
 ## Result contract
 
 ```json
