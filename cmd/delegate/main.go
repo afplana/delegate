@@ -48,7 +48,7 @@ func runCommands(ctx context.Context, args []string, stdout, stderr io.Writer, c
 	case "profiles":
 		return listProfiles(stdout, cfg)
 	case "doctor":
-		return runDoctor(stdout, cfg)
+		return runDoctor(ctx, stdout, cfg)
 	case "skill":
 		return runSkill(args[1:], stdout, stderr)
 	case "version":

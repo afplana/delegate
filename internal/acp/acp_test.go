@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -226,4 +227,40 @@ func TestRun_ModeRefusedByTheAgentFails(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "session/set_mode")
+}
+
+func TestLogin(t *testing.T) {
+	tests := []struct {
+		name   string
+		script acptest.Script
+		want   acp.LoginStatus
+	}{
+		{"authenticated", acptest.Script{AuthState: "authenticated", AuthLabel: "Claude Enterprise"}, acp.LoginStatus{State: "authenticated", Label: "Claude Enterprise"}},
+		{"unauthenticated", acptest.Script{AuthState: "unauthenticated"}, acp.LoginStatus{State: "unauthenticated"}},
+		{"no status", acptest.Script{}, acp.LoginStatus{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := fakeOptions(t, tt.script)
+			var transcript bytes.Buffer
+			opts.Transcript = &transcript
+
+			got, err := acp.Login(t.Context(), opts)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+			assert.NotContains(t, transcript.String(), "session/prompt")
+			assert.NotContains(t, fmt.Sprintf("%+v", got), "fake@example.com")
+		})
+	}
+}
+
+func TestLogin_AgentFailureIsAnError(t *testing.T) {
+	opts := fakeOptions(t, acptest.Script{})
+	opts.Command = "delegate-no-such-binary"
+
+	_, err := acp.Login(t.Context(), opts)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "delegate-no-such-binary")
 }

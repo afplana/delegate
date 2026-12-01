@@ -33,7 +33,7 @@ delegate stats                                                                  
 delegate clean [--days 7] [--logs] [--yes]                                                # preview by default; never --force / -D
 delegate version                                                                          # v1
 delegate profiles                                                                         # v1: list profiles and whether their binary is on PATH
-delegate doctor                                                                           # check git, state dir, default profile's binary; WARN on a stale skill
+delegate doctor                                                                           # check git, state dir, default profile's binary, each ACP profile's login (no prompt sent); WARN on a stale skill
 delegate skill install [--force]                                                          # copy the embedded skill into ~/.claude/skills (copy, never symlink)
 ```
 
@@ -187,6 +187,15 @@ message logged. The worker answered three isolation questions and wrote one file
   `auth/status_update {"state":"unauthenticated"}`, and `initialize` offers no
   `authMethods`: delegate cannot log in, but can fail fast after `session/new` and before
   sending the plan.
+  Verified 2026-12-01 with `claude-agent-acp` 0.108.0, no prompt sent: logged in, the agent
+  sends `{"method":"auth/status_update","params":{"state":"authenticated","accounts":[{"label":"Claude Enterprise","active":true,"email":"...","organization":"...","_meta":{...}}]}}`
+  (twice) before the `session/new` response. Not logged in (empty `CLAUDE_CONFIG_DIR`) it
+  sends `{"state":"unauthenticated"}` before the `session/new` response, and `session/new`
+  still succeeds. `initialize` returns `authMethods: []`. The agent also sends
+  `_auth/status_update`; delegate ignores it. `delegate doctor` uses this: for each ACP
+  profile it plays `initialize` and `session/new` only, keeps the last `state` and the active
+  account's `label` (never the email) and reports `logged in`, `not logged in` or, when the
+  agent sent nothing, a warning.
 - **Tokens** come in the prompt response, `result.usage` (a standard ACP field):
   `inputTokens`, `outputTokens`, `cachedReadTokens`, `cachedWriteTokens`, `totalTokens`.
   Caching dominates: one run had 4 uncached input tokens against 31 983 cached reads.

@@ -48,7 +48,8 @@ echo 'export PATH="$HOME/go/bin:$PATH"' >> ~/.zshrc
 ```
 
 `delegate doctor` should print `ok` lines; the skill line warns until you run
-`delegate skill install` (below):
+`delegate skill install` (below). For each ACP profile it also checks that the
+agent is logged in, without sending a prompt:
 
 ```
 ok    git: /usr/bin/git
@@ -250,7 +251,7 @@ git worktree remove <workdir> && git branch -d <branch>
 | `delegate stats` | one row per profile: runs per status, accepted/reviewed, median tokens, total cost, tokens and cost per accepted run; lists run dirs it could not read |
 | `delegate clean [--days 7] [--logs] [--yes]` | preview, then (with `--yes`) remove worktrees and merged `delegate/*` branches of runs older than N days; never forces, so worktrees with changes and unmerged branches are kept. `--logs` also removes old run logs (which `stats` reads) |
 | `delegate profiles` | list profiles and whether each binary is on `PATH` |
-| `delegate doctor` | check git, the state dir, the default profile's binary, and warn if the installed skill is stale |
+| `delegate doctor` | check git, the state dir, the default profile's binary, each ACP profile's login (no prompt sent), and warn if the installed skill is stale |
 | `delegate skill install [--force]` | copy the embedded Claude Code skill into `~/.claude/skills/delegate/` |
 | `delegate version` | print the build version |
 

@@ -50,6 +50,11 @@ type Script struct {
 	WaitForCancel bool
 	// NoiseLine is printed on stdout, not JSON, before the first response.
 	NoiseLine string
+	// AuthState, when set, is sent as an auth/status_update right before the
+	// session/new response ("authenticated" or "unauthenticated").
+	AuthState string
+	// AuthLabel adds one active account with this label (and a fake email).
+	AuthLabel string
 }
 
 // PermissionAsk is one session/request_permission the fake agent sends.
@@ -101,6 +106,9 @@ func Serve(r io.Reader, w io.Writer, s Script) error {
 		case "initialize":
 			err = a.result(m.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}})
 		case "session/new":
+			if err = a.authStatus(); err != nil {
+				return err
+			}
 			var p struct {
 				Cwd string `json:"cwd"`
 			}
@@ -138,6 +146,17 @@ func Serve(r io.Reader, w io.Writer, s Script) error {
 			return err
 		}
 	}
+}
+
+func (a *agent) authStatus() error {
+	if a.s.AuthState == "" {
+		return nil
+	}
+	params := map[string]any{"state": a.s.AuthState}
+	if a.s.AuthLabel != "" {
+		params["accounts"] = []any{map[string]any{"label": a.s.AuthLabel, "active": true, "email": "fake@example.com"}}
+	}
+	return a.send(map[string]any{"jsonrpc": "2.0", "method": "auth/status_update", "params": params})
 }
 
 func (a *agent) next() (message, error) {
