@@ -86,6 +86,35 @@ prompt out of `ps`. Arg profiles get an empty stdin, so a worker that reads it n
 Codex and Gemini have no built-in profile: they cannot be run on the work laptop, and a
 built-in needs flags that were really run. Add them in the user file once verified.
 
+### `transport` and `acp_meta` (card 29)
+
+`transport` is `exec` (default, everything above) or `acp` (unknown values are an error
+listing both). With `acp`, `command` and `args` start an ACP agent and delegate speaks
+JSON-RPC 2.0 to it over stdin/stdout (`internal/acp`): `initialize` → `session/new` →
+`session/prompt`. The reply is the concatenated `agent_message_chunk` text; usage comes
+from `result.usage` and `cost_usd` from the last USD `usage_update`. `prompt_via`,
+`output` and a `{prompt}` placeholder in `args` are errors with `acp`: the prompt and
+reply travel in the protocol. `acp_meta` (only with `acp`) is sent as `_meta` in
+`session/new`, e.g. to isolate the Claude adapter from the user's setup. `transport` and
+`acp_meta` are user-file-only: a repo file that sets them is an error naming the file and
+key. Permission requests are answered with the first `allow_once` (else `allow_always`)
+option until card 30 adds a policy. When the profile timeout fires, delegate sends
+`session/cancel`, waits up to 2 s, then kills the agent's process group.
+
+```yaml
+profiles:
+  claude-acp:
+    command: claude-agent-acp
+    transport: acp
+    timeout: 30m
+    acp_meta:
+      claudeCode:
+        options:
+          model: sonnet
+          settingSources: ["project"]
+          extraArgs: {strict-mcp-config: null}
+```
+
 ### ACP transport spike (card 29, 2026-11-30)
 
 Ran `@agentclientprotocol/claude-agent-acp` 0.108.0 (Claude Code 2.1.322, Haiku) by hand
@@ -151,8 +180,11 @@ message logged. The worker answered three isolation questions and wrote one file
 }
 ```
 
-Printed as one line. `log_dir` holds `prompt.md`, `stdout.log`, `stderr.log` and
-`result.json`. The caller reads them only when needed. `files_changed` and
+Printed as one line. `log_dir` holds `prompt.md`, `stdout.log`, `stderr.log`,
+`result.json` and, for ACP profiles, `acp.jsonl` (every protocol message, one
+`{"dir":"out"|"in","msg":...}` line each). `stop_reason` appears for ACP profiles: the
+prompt's `stopReason`; anything other than `end_turn` makes `status` `failed` (after
+`timeout` and a non-zero exit, before `needs_input`). The caller reads them only when needed. `files_changed` and
 `diffstat` compare the workdir with `base`, so they include commits the worker made
 and new untracked files.
 

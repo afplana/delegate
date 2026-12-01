@@ -38,8 +38,9 @@ type result struct {
 	OutOfScope   []string       `json:"out_of_scope,omitempty"` // changed files the plan's # Files does not allow
 	Diffstat     string         `json:"diffstat"`
 	Summary      string         `json:"summary"`
-	Question     string         `json:"question,omitempty"` // what the worker needs answered
-	Usage        *usage         `json:"usage,omitempty"`    // absent when the CLI's output could not be parsed
+	Question     string         `json:"question,omitempty"`    // what the worker needs answered
+	StopReason   string         `json:"stop_reason,omitempty"` // ACP stop reason; absent for exec profiles
+	Usage        *usage         `json:"usage,omitempty"`       // absent when the CLI's output could not be parsed
 	Verify       []verifyResult `json:"verify,omitempty"`
 	LogDir       string         `json:"log_dir,omitempty"`
 	Error        string         `json:"error,omitempty"`
@@ -208,9 +209,10 @@ func execute(ctx context.Context, f runFlags, cfg config.Config) result {
 	}
 	out, err := runner.Run(ctx, profile, runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}})
 	if err != nil {
-		return fail(err)
+		// Keep whatever the worker produced: a failed run is when the logs matter.
+		return fail(errors.Join(err, writeRunLogs(logDir, out)))
 	}
-	if err := writeLogs(logDir, map[string]string{"stdout.log": out.Output, "stderr.log": out.Stderr}); err != nil {
+	if err := writeRunLogs(logDir, out); err != nil {
 		return fail(err)
 	}
 
@@ -235,8 +237,17 @@ func execute(ctx context.Context, f runFlags, cfg config.Config) result {
 	}
 
 	res.ExitCode = out.ExitCode
+	res.StopReason = out.StopReason
 	reply := out.Output
-	if profile.Parse != nil {
+	if out.Usage != nil {
+		res.Usage = &usage{
+			InputTokens:      out.Usage.InputTokens,
+			OutputTokens:     out.Usage.OutputTokens,
+			CacheReadTokens:  out.Usage.CacheReadTokens,
+			CacheWriteTokens: out.Usage.CacheWriteTokens,
+			CostUSD:          out.Usage.CostUSD,
+		}
+	} else if profile.Parse != nil {
 		// A parse failure is not delegate's failure: a worker that crashed
 		// early prints plain text, which is still the best reply there is.
 		if text, u, err := profile.Parse(out.Output); err == nil {
@@ -265,6 +276,8 @@ func status(out runner.Result, asked bool) string {
 	case out.TimedOut:
 		return "timeout"
 	case out.ExitCode != 0:
+		return "failed"
+	case out.StopReason != "" && out.StopReason != "end_turn":
 		return "failed"
 	case asked:
 		return "needs_input"
@@ -300,6 +313,16 @@ func stateDir() (string, error) {
 		return "", fmt.Errorf("find state dir: %w", err)
 	}
 	return filepath.Join(home, ".local", "state", "delegate"), nil
+}
+
+// writeRunLogs writes the worker's stdout.log and stderr.log, and acp.jsonl
+// when there is a transcript.
+func writeRunLogs(dir string, out runner.Result) error {
+	files := map[string]string{"stdout.log": out.Output, "stderr.log": out.Stderr}
+	if out.Transcript != "" {
+		files["acp.jsonl"] = out.Transcript
+	}
+	return writeLogs(dir, files)
 }
 
 func writeLogs(dir string, files map[string]string) error {

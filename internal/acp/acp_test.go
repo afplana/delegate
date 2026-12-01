@@ -1,0 +1,170 @@
+package acp_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/afplana/delegate/internal/acp"
+	"github.com/afplana/delegate/internal/acp/acptest"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMain(m *testing.M) {
+	acptest.MainIfFake()
+	os.Exit(m.Run())
+}
+
+// fakeOptions runs the test binary itself as the agent, playing script.
+func fakeOptions(t *testing.T, script acptest.Script) acp.Options {
+	t.Helper()
+	raw, err := json.Marshal(script)
+	require.NoError(t, err)
+	return acp.Options{
+		Command: os.Args[0],
+		Dir:     t.TempDir(),
+		Env:     []string{acptest.ScriptEnv + "=" + string(raw)},
+		Prompt:  "do it",
+	}
+}
+
+type transcriptLine struct {
+	Dir string          `json:"dir"`
+	Msg json.RawMessage `json:"msg"`
+}
+
+func readTranscript(t *testing.T, b *bytes.Buffer) []transcriptLine {
+	t.Helper()
+	var lines []transcriptLine
+	for raw := range strings.SplitSeq(strings.TrimSpace(b.String()), "\n") {
+		var l transcriptLine
+		require.NoError(t, json.Unmarshal([]byte(raw), &l), raw)
+		lines = append(lines, l)
+	}
+	return lines
+}
+
+func TestRun_CollectsReplyUsageAndTranscript(t *testing.T) {
+	cost := 0.0123
+	opts := fakeOptions(t, acptest.Script{
+		Chunks:           []string{"Hello, ", "world"},
+		InputTokens:      4,
+		OutputTokens:     899,
+		CacheReadTokens:  31983,
+		CacheWriteTokens: 8782,
+		CostUSD:          &cost,
+	})
+	opts.Meta = map[string]any{"claudeCode": map[string]any{"options": map[string]any{"model": "sonnet"}}}
+	var transcript bytes.Buffer
+	opts.Transcript = &transcript
+
+	out, err := acp.Run(t.Context(), opts)
+
+	require.NoError(t, err)
+	assert.Equal(t, "Hello, world", out.Text)
+	assert.Equal(t, "end_turn", out.StopReason)
+	require.NotNil(t, out.Usage)
+	assert.Equal(t, int64(4), out.Usage.InputTokens)
+	assert.Equal(t, int64(899), out.Usage.OutputTokens)
+	assert.Equal(t, int64(31983), out.Usage.CacheReadTokens)
+	assert.Equal(t, int64(8782), out.Usage.CacheWriteTokens)
+	require.NotNil(t, out.Usage.CostUSD)
+	assert.InDelta(t, cost, *out.Usage.CostUSD, 1e-9)
+
+	lines := readTranscript(t, &transcript)
+	dirs := map[string]bool{}
+	var sessionNew string
+	for _, l := range lines {
+		dirs[l.Dir] = true
+		if strings.Contains(string(l.Msg), `"session/new"`) {
+			sessionNew = string(l.Msg)
+		}
+	}
+	assert.True(t, dirs["out"] && dirs["in"], "both directions are logged")
+	assert.Contains(t, sessionNew, `"_meta":{"claudeCode":{"options":{"model":"sonnet"}}}`)
+	assert.Contains(t, sessionNew, `"cwd":`)
+}
+
+func TestRun_NoCostLeavesCostNil(t *testing.T) {
+	out, err := acp.Run(t.Context(), fakeOptions(t, acptest.Script{Chunks: []string{"x"}, InputTokens: 1}))
+
+	require.NoError(t, err)
+	require.NotNil(t, out.Usage)
+	assert.Nil(t, out.Usage.CostUSD)
+}
+
+func TestRun_AnswersPermissionWithAllowOnce(t *testing.T) {
+	out, err := acp.Run(t.Context(), fakeOptions(t, acptest.Script{AskPermission: true}))
+
+	require.NoError(t, err)
+	assert.Equal(t, "permission=once", out.Text)
+}
+
+func TestRun_PromptAuthErrorMentionsLogin(t *testing.T) {
+	_, err := acp.Run(t.Context(), fakeOptions(t, acptest.Script{PromptError: &struct {
+		Code    int
+		Message string
+	}{-32000, "Authentication required"}}))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "session/prompt")
+	assert.Contains(t, err.Error(), "-32000")
+	assert.Contains(t, err.Error(), "Authentication required")
+	assert.Contains(t, err.Error(), "claude auth login")
+}
+
+func TestRun_Code32000WithoutAuthGetsNoLoginHint(t *testing.T) {
+	_, err := acp.Run(t.Context(), fakeOptions(t, acptest.Script{PromptError: &struct {
+		Code    int
+		Message string
+	}{-32000, "server busy"}}))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "server busy")
+	assert.NotContains(t, err.Error(), "claude auth login")
+}
+
+func TestRun_NonJSONStdoutLineIsLoggedAndSkipped(t *testing.T) {
+	var transcript bytes.Buffer
+	opts := fakeOptions(t, acptest.Script{Chunks: []string{"fine"}, NoiseLine: "warning: not json"})
+	opts.Transcript = &transcript
+
+	out, err := acp.Run(t.Context(), opts)
+
+	require.NoError(t, err)
+	assert.Equal(t, "fine", out.Text)
+	assert.Contains(t, transcript.String(), `{"dir":"in","raw":"warning: not json"}`)
+}
+
+func TestRun_AgentExitingEarlyReportsStderrTail(t *testing.T) {
+	opts := acp.Options{Command: "sh", Args: []string{"-c", "echo boom-from-agent >&2; exit 3"}, Dir: t.TempDir(), Prompt: "x"}
+
+	out, err := acp.Run(t.Context(), opts)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exited")
+	assert.Contains(t, err.Error(), "boom-from-agent")
+	assert.Contains(t, out.Stderr, "boom-from-agent")
+}
+
+func TestRun_TimeoutSendsCancelAndReturns(t *testing.T) {
+	opts := fakeOptions(t, acptest.Script{WaitForCancel: true, Chunks: []string{"partial"}})
+	var transcript bytes.Buffer
+	opts.Transcript = &transcript
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	out, err := acp.Run(ctx, opts)
+
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, "partial", out.Text)
+	assert.Contains(t, transcript.String(), "session/cancel")
+}

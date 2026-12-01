@@ -1,0 +1,501 @@
+// Package acp is a minimal Agent Client Protocol client: it starts an agent
+// CLI, speaks JSON-RPC 2.0 over its stdin/stdout, sends one prompt and
+// collects the reply. It must not import internal/runner.
+package acp
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// cancelGrace is how long Run waits for the prompt response after sending
+// session/cancel before it kills the agent.
+const cancelGrace = 2 * time.Second
+
+// maxLineBytes is the longest stdout line the reader accepts; a longer one
+// ends the read like EOF.
+const maxLineBytes = 16 << 20
+
+// stderrTailBytes is how much of the agent's stderr an error message quotes.
+const stderrTailBytes = 2000
+
+// Options describes one ACP run.
+type Options struct {
+	Command string
+	Args    []string
+	// Dir is the working directory of the agent and the session cwd.
+	Dir string
+	// Env holds extra "KEY=value" variables, added to the parent environment.
+	Env    []string
+	Prompt string
+	// Meta is sent as _meta in session/new when non-empty.
+	Meta map[string]any
+	// Transcript receives every message in both directions, one JSON line each.
+	Transcript io.Writer
+}
+
+// Usage is what the prompt consumed, with the same meaning as runner.Usage.
+type Usage struct {
+	InputTokens      int64
+	OutputTokens     int64
+	CacheReadTokens  int64
+	CacheWriteTokens int64
+	// CostUSD is nil when the agent reported no USD cost.
+	CostUSD *float64
+}
+
+// Outcome is what the agent produced. Run fills it even when it also returns
+// an error, with whatever was collected before the failure.
+type Outcome struct {
+	Text       string
+	StopReason string
+	Usage      *Usage
+	Stderr     string
+}
+
+// rpcError is a JSON-RPC error object.
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+// message is any JSON-RPC message; which fields are set tells the kind.
+type message struct {
+	ID     json.RawMessage `json:"id,omitempty"`
+	Method string          `json:"method,omitempty"`
+	Params json.RawMessage `json:"params,omitempty"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  *rpcError       `json:"error,omitempty"`
+}
+
+type response struct {
+	result json.RawMessage
+	err    *rpcError
+}
+
+var errAgentExited = errors.New("the agent exited before answering")
+
+type client struct {
+	stdin io.WriteCloser
+
+	writeMu sync.Mutex // serializes writes to the agent
+
+	handlers sync.WaitGroup // in-flight agent-to-client request answers
+
+	logMu      sync.Mutex // serializes transcript lines from reader and writers
+	transcript io.Writer
+
+	mu      sync.Mutex
+	nextID  int64
+	pending map[int64]chan response
+	text    strings.Builder
+	cost    *float64
+	closed  bool // reader finished; no more responses will arrive
+
+	done chan struct{} // closed when the reader goroutine ends
+}
+
+// Run starts the agent, plays initialize, session/new and session/prompt, and
+// returns the reply. The agent runs in its own process group, killed before
+// Run returns.
+func Run(ctx context.Context, opts Options) (Outcome, error) {
+	cmd := exec.Command(opts.Command, opts.Args...) //nolint:gosec // G204: command comes from the user's own config
+	cmd.Dir = opts.Dir
+	if len(opts.Env) > 0 {
+		cmd.Env = append(os.Environ(), opts.Env...)
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = cancelGrace
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return Outcome{}, fmt.Errorf("start %s: %w", opts.Command, err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return Outcome{}, fmt.Errorf("start %s: %w", opts.Command, err)
+	}
+	if err := cmd.Start(); err != nil {
+		return Outcome{}, fmt.Errorf("start %s: %w", opts.Command, err)
+	}
+
+	c := &client{
+		stdin:      stdin,
+		transcript: opts.Transcript,
+		pending:    map[int64]chan response{},
+		done:       make(chan struct{}),
+	}
+	go c.read(stdout)
+
+	out, runErr := c.drive(ctx, opts)
+
+	// Always reap: kill the group (the agent's children too), then wait.
+	_ = stdin.Close()
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	_ = cmd.Wait()
+	<-c.done
+	out.Stderr = stderr.String()
+	if errors.Is(runErr, errAgentExited) {
+		runErr = fmt.Errorf("%w; stderr tail: %s", runErr, tail(out.Stderr))
+	}
+	return out, runErr
+}
+
+func tail(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > stderrTailBytes {
+		s = "..." + s[len(s)-stderrTailBytes:]
+	}
+	if s == "" {
+		return "(empty)"
+	}
+	return s
+}
+
+// partial is what was collected so far, for error returns.
+func (c *client) partial() Outcome {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return Outcome{Text: c.text.String()}
+}
+
+// finish adds the collected text and the last USD cost to out.
+func (c *client) finish(out Outcome, usage *Usage) Outcome {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out.Text = c.text.String()
+	if c.cost != nil {
+		if usage == nil {
+			usage = &Usage{}
+		}
+		usage.CostUSD = c.cost
+	}
+	out.Usage = usage
+	return out
+}
+
+// drive plays the protocol. It does not reap the process.
+func (c *client) drive(ctx context.Context, opts Options) (Outcome, error) {
+	if _, err := c.call(ctx, "initialize", map[string]any{
+		"protocolVersion": 1,
+		"clientCapabilities": map[string]any{
+			"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
+			"terminal": false,
+		},
+	}); err != nil {
+		return c.partial(), err
+	}
+
+	newParams := map[string]any{"cwd": opts.Dir, "mcpServers": []any{}}
+	if len(opts.Meta) > 0 {
+		newParams["_meta"] = opts.Meta
+	}
+	raw, err := c.call(ctx, "session/new", newParams)
+	if err != nil {
+		return c.partial(), err
+	}
+	var session struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal(raw, &session); err != nil || session.SessionID == "" {
+		return c.partial(), fmt.Errorf("acp session/new: no sessionId in response %s", raw)
+	}
+
+	id, ch, err := c.send("session/prompt", map[string]any{
+		"sessionId": session.SessionID,
+		"prompt":    []any{map[string]any{"type": "text", "text": opts.Prompt}},
+	})
+	if err != nil {
+		return c.partial(), err
+	}
+
+	var resp response
+	var ok bool
+	select {
+	case resp, ok = <-ch:
+	case <-ctx.Done():
+		_ = c.notify("session/cancel", map[string]any{"sessionId": session.SessionID})
+		timer := time.NewTimer(cancelGrace)
+		defer timer.Stop()
+		select {
+		case <-ch:
+		case <-timer.C:
+		}
+		c.forget(id)
+		return c.finish(Outcome{}, nil), fmt.Errorf("acp session/prompt: %w", ctx.Err())
+	}
+	if !ok {
+		return c.partial(), errAgentExited
+	}
+	if resp.err != nil {
+		return c.partial(), rpcFailure("session/prompt", resp.err)
+	}
+	var result struct {
+		StopReason string `json:"stopReason"`
+		Usage      *struct {
+			InputTokens      int64 `json:"inputTokens"`
+			OutputTokens     int64 `json:"outputTokens"`
+			CachedReadTokens int64 `json:"cachedReadTokens"`
+			CachedWriteToken int64 `json:"cachedWriteTokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(resp.result, &result); err != nil {
+		return c.partial(), fmt.Errorf("acp session/prompt: bad response %s: %w", resp.result, err)
+	}
+	var usage *Usage
+	if u := result.Usage; u != nil {
+		usage = &Usage{
+			InputTokens:      u.InputTokens,
+			OutputTokens:     u.OutputTokens,
+			CacheReadTokens:  u.CachedReadTokens,
+			CacheWriteTokens: u.CachedWriteToken,
+		}
+	}
+	return c.finish(Outcome{StopReason: result.StopReason}, usage), nil
+}
+
+func rpcFailure(method string, e *rpcError) error {
+	msg := fmt.Sprintf("acp %s: error %d: %s", method, e.Code, e.Message)
+	if e.Code == -32000 && strings.Contains(strings.ToLower(e.Message), "auth") {
+		msg += "; log the agent CLI in (e.g. claude auth login)"
+	}
+	return errors.New(msg)
+}
+
+// call sends a request and waits for its response or for ctx.
+func (c *client) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	id, ch, err := c.send(method, params)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case resp, ok := <-ch:
+		if !ok {
+			return nil, errAgentExited
+		}
+		if resp.err != nil {
+			return nil, rpcFailure(method, resp.err)
+		}
+		return resp.result, nil
+	case <-ctx.Done():
+		c.forget(id)
+		return nil, fmt.Errorf("acp %s: %w", method, ctx.Err())
+	}
+}
+
+func (c *client) forget(id int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.pending, id)
+}
+
+// send writes a request and registers its pending response channel. The
+// channel is closed without a value if the agent's stdout ends first.
+func (c *client) send(method string, params any) (int64, chan response, error) {
+	ch := make(chan response, 1)
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return 0, nil, errAgentExited
+	}
+	c.nextID++
+	id := c.nextID
+	c.pending[id] = ch
+	c.mu.Unlock()
+
+	err := c.write(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	if err != nil {
+		c.forget(id)
+		return 0, nil, fmt.Errorf("acp %s: write to agent: %v: %w", method, err, errAgentExited)
+	}
+	return id, ch, nil
+}
+
+func (c *client) notify(method string, params any) error {
+	return c.write(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
+}
+
+func (c *client) reply(id json.RawMessage, result any, rerr *rpcError) {
+	msg := map[string]any{"jsonrpc": "2.0", "id": id}
+	if rerr != nil {
+		msg["error"] = rerr
+	} else {
+		msg["result"] = result
+	}
+	_ = c.write(msg)
+}
+
+// write sends one message and logs it; writes are serialized.
+func (c *client) write(msg any) error {
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	c.log("out", data)
+	_, err = c.stdin.Write(append(data, '\n'))
+	return err
+}
+
+// log appends one transcript line.
+func (c *client) log(dir string, raw []byte) {
+	if c.transcript == nil {
+		return
+	}
+	line, err := json.Marshal(struct {
+		Dir string          `json:"dir"`
+		Msg json.RawMessage `json:"msg"`
+	}{dir, raw})
+	if err != nil {
+		return
+	}
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	_, _ = c.transcript.Write(append(line, '\n'))
+}
+
+// logRaw appends a transcript line for agent output that is not JSON.
+func (c *client) logRaw(line string) {
+	if c.transcript == nil {
+		return
+	}
+	data, err := json.Marshal(struct {
+		Dir string `json:"dir"`
+		Raw string `json:"raw"`
+	}{"in", line})
+	if err != nil {
+		return
+	}
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	_, _ = c.transcript.Write(append(data, '\n'))
+}
+
+// read decodes the agent's stdout until it ends.
+func (c *client) read(r io.Reader) {
+	defer close(c.done)
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		raw := json.RawMessage(bytes.Clone(line))
+		if !json.Valid(raw) {
+			c.logRaw(string(line))
+			continue
+		}
+		c.log("in", raw)
+		var m message
+		if err := json.Unmarshal(raw, &m); err != nil {
+			continue
+		}
+		switch {
+		case m.Method != "" && len(m.ID) > 0:
+			// Own goroutine: answering writes to the agent, which must
+			// never stall the reader.
+			c.handlers.Go(func() { c.handleRequest(m) })
+		case m.Method != "":
+			c.handleNotification(m)
+		case len(m.ID) > 0:
+			c.deliver(m)
+		}
+	}
+	// Run kills the agent before waiting on done, so blocked answers fail fast.
+	c.handlers.Wait()
+	c.mu.Lock()
+	c.closed = true
+	for id, ch := range c.pending {
+		close(ch)
+		delete(c.pending, id)
+	}
+	c.mu.Unlock()
+}
+
+func (c *client) deliver(m message) {
+	var id int64
+	if err := json.Unmarshal(m.ID, &id); err != nil {
+		return
+	}
+	c.mu.Lock()
+	ch, ok := c.pending[id]
+	delete(c.pending, id)
+	c.mu.Unlock()
+	if ok {
+		ch <- response{result: m.Result, err: m.Error}
+	}
+}
+
+// handleRequest answers an agent-to-client request. Only permission requests
+// are supported; card 30 replaces the answer with a policy.
+func (c *client) handleRequest(m message) {
+	if m.Method != "session/request_permission" {
+		c.reply(m.ID, nil, &rpcError{Code: -32601, Message: "method not found"})
+		return
+	}
+	var p struct {
+		Options []struct {
+			OptionID string `json:"optionId"`
+			Kind     string `json:"kind"`
+		} `json:"options"`
+	}
+	_ = json.Unmarshal(m.Params, &p)
+	for _, kind := range []string{"allow_once", "allow_always"} {
+		for _, o := range p.Options {
+			if o.Kind == kind {
+				c.reply(m.ID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": o.OptionID}}, nil)
+				return
+			}
+		}
+	}
+	c.reply(m.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}, nil)
+}
+
+func (c *client) handleNotification(m message) {
+	if m.Method != "session/update" {
+		return // logged in the transcript, otherwise ignored
+	}
+	var p struct {
+		Update struct {
+			SessionUpdate string `json:"sessionUpdate"`
+			Content       struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+			Cost *struct {
+				Amount   float64 `json:"amount"`
+				Currency string  `json:"currency"`
+			} `json:"cost"`
+		} `json:"update"`
+	}
+	if err := json.Unmarshal(m.Params, &p); err != nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch p.Update.SessionUpdate {
+	case "agent_message_chunk":
+		if p.Update.Content.Type == "text" {
+			c.text.WriteString(p.Update.Content.Text)
+		}
+	case "usage_update":
+		if cost := p.Update.Cost; cost != nil && cost.Currency == "USD" {
+			amount := cost.Amount
+			c.cost = &amount
+		}
+	}
+}
