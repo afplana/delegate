@@ -53,7 +53,7 @@ Every card ends the same way: `make check` green, then a commit.
 | `needs_input` status when the worker hits an ambiguity | ✅ card 26 |
 | Installed profiles named when a CLI is missing | ✅ card 27 |
 | Cost and tokens per **accepted** run in `stats` | ✅ card 28 |
-| ACP worker transport (one protocol instead of per-CLI flags) | ⬜ card 29 |
+| ACP worker transport (one protocol instead of per-CLI flags) | ⬜ card 29 (spike done 2026-11-30) |
 | One permission policy, answered by delegate for every worker | ⬜ card 30 |
 | `--events`: compact progress stream while the worker runs | ⬜ card 31 |
 | `delegate resume`: answer a `needs_input` run in the same worktree | ⬜ card 32 |
@@ -503,11 +503,16 @@ protocol to any listed agent.
   agent's message text (same `<delegate-summary>` / `<delegate-question>`
   blocks). Timeout and Ctrl-C send `session/cancel`, then kill the process group.
 - Write every message to `acp.jsonl` in the log dir.
-- **Spike first**, from a plain terminal: run `claude-agent-acp` by hand and
-  record (a) the exact `stopReason` values and update shapes, (b) whether
-  usage or cost is reported anywhere, (c) whether card 25's isolation holds:
-  project-only settings, no user MCP servers (UNVERIFIED; if it does not hold,
-  stop and decide). Record the findings in `design.md` § Config.
+- ✅ **Spike done 2026-11-30**, go ahead. Findings in `design.md` § Config
+  (ACP transport spike). For the build:
+  - Isolation is not the default: the Claude ACP profile sends
+    `_meta.claudeCode.options` (model, `settingSources: ["project"]`,
+    `strict-mcp-config`) on `session/new`. Per-profile config, user file only.
+  - Tokens from `result.usage`; cost from the last `usage_update`
+    notification. Open: whether `history.Usage.InputTokens` counts cached
+    reads (they are most of the input).
+  - Fail fast on `auth/status_update` `unauthenticated` (status `error`, hint
+    `claude auth login`) before sending the plan; also a `doctor` check.
 - Repo config: `transport` joins `command` and `args` as user-file-only keys.
 - Files: `internal/acp/` (client), `internal/runner/runner.go` (dispatch on
   transport), `internal/config/load.go`, tests.
@@ -674,7 +679,10 @@ returned Artifact (a patch) into commits in its own worktree, so
   fail with `OAuth session expired and could not be refreshed`, while the same
   `claude -p` works from a plain terminal (seen 2026-11-09/10, Claude Code
   2.1.295; stripping `CLAUDE*`/`ANTHROPIC*` env vars did not help). Run
-  delegate from a regular terminal session if you hit it.
+  delegate from a regular terminal session if you hit it. On 2026-11-30 the
+  same message meant the `claude` CLI was not logged in at all
+  (`claude auth status`: `loggedIn: false`), from any terminal; check that
+  first and run `claude auth login`.
 - No progress output while the worker runs; `delegate` is silent until it ends
   (card 31).
 - macOS and Linux only: on timeout or Ctrl-C the worker's whole process group
