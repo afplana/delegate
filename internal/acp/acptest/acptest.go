@@ -27,7 +27,8 @@ type Script struct {
 	CacheWriteTokens int64
 	// CostUSD, when set, is sent in a usage_update.
 	CostUSD *float64
-	// PromptError makes session/prompt fail with this JSON-RPC error.
+	// PromptError makes session/prompt fail with this JSON-RPC error, after the
+	// Permissions have been asked.
 	PromptError *struct {
 		Code    int
 		Message string
@@ -35,6 +36,13 @@ type Script struct {
 	// AskPermission sends a session/request_permission before answering and
 	// adds a chunk "permission=<optionId>" with the option the client chose.
 	AskPermission bool
+	// ExpectMode makes session/new report the real agent's modes, and fails the
+	// session when session/set_mode asks for another mode.
+	ExpectMode string
+	// Permissions are asked in order before the reply; each answer is added as
+	// a chunk "ask=<kind>:<optionId>". An allowed edit writes Path; a denied
+	// ask is not performed.
+	Permissions []PermissionAsk
 	// WriteFile is a path, relative to the session cwd, created with "ok".
 	WriteFile string
 	// WaitForCancel blocks until session/cancel arrives, then answers the
@@ -42,6 +50,16 @@ type Script struct {
 	WaitForCancel bool
 	// NoiseLine is printed on stdout, not JSON, before the first response.
 	NoiseLine string
+}
+
+// PermissionAsk is one session/request_permission the fake agent sends.
+type PermissionAsk struct {
+	// Kind is the tool kind: execute, edit, read, fetch...
+	Kind string
+	// Command is the shell command of an execute ask.
+	Command string
+	// Path is the file of an edit ask.
+	Path string
 }
 
 type message struct {
@@ -56,6 +74,8 @@ type agent struct {
 	w   io.Writer
 	s   Script
 	cwd string
+	// mode is the last mode set with session/set_mode.
+	mode string
 }
 
 // Serve plays the agent side on r and w until r ends.
@@ -86,7 +106,29 @@ func Serve(r io.Reader, w io.Writer, s Script) error {
 			}
 			_ = json.Unmarshal(m.Params, &p)
 			a.cwd = p.Cwd
-			err = a.result(m.ID, map[string]any{"sessionId": "s1"})
+			res := map[string]any{"sessionId": "s1"}
+			if a.s.ExpectMode != "" {
+				res["modes"] = map[string]any{
+					"currentModeId": "auto",
+					"availableModes": []any{
+						map[string]any{"id": "default"}, map[string]any{"id": "acceptEdits"},
+						map[string]any{"id": "plan"}, map[string]any{"id": "auto"},
+						map[string]any{"id": "bypassPermissions"},
+					},
+				}
+			}
+			err = a.result(m.ID, res)
+		case "session/set_mode":
+			var p struct {
+				ModeID string `json:"modeId"`
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			if a.s.ExpectMode != "" && p.ModeID != a.s.ExpectMode {
+				err = a.send(map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": -32602, "message": fmt.Sprintf("unexpected mode %q, want %q", p.ModeID, a.s.ExpectMode)}})
+			} else {
+				a.mode = p.ModeID
+				err = a.result(m.ID, map[string]any{})
+			}
 		case "session/prompt":
 			err = a.prompt(m.ID)
 		default:
@@ -133,14 +175,24 @@ func (a *agent) chunk(text string) error {
 
 func (a *agent) prompt(id json.RawMessage) error {
 	s := a.s
-	if s.PromptError != nil {
-		return a.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": s.PromptError.Code, "message": s.PromptError.Message}})
-	}
 	if err := a.update(map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{}}); err != nil {
 		return err
 	}
 	if s.AskPermission {
 		if err := a.askPermission(); err != nil {
+			return err
+		}
+	}
+	for _, ask := range s.Permissions {
+		if err := a.askPermissionFor(ask); err != nil {
+			return err
+		}
+	}
+	if s.PromptError != nil {
+		return a.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": s.PromptError.Code, "message": s.PromptError.Message}})
+	}
+	if a.mode != "" {
+		if err := a.chunk("mode=" + a.mode + "\n"); err != nil {
 			return err
 		}
 	}
@@ -194,12 +246,50 @@ func (a *agent) prompt(id json.RawMessage) error {
 	})
 }
 
+// askPermission asks about a read, which any policy allows.
 func (a *agent) askPermission() error {
+	id, err := a.request(map[string]any{"toolCallId": "t0", "kind": "read", "title": "Read file"})
+	if err != nil {
+		return err
+	}
+	return a.chunk("permission=" + id)
+}
+
+func (a *agent) askPermissionFor(ask PermissionAsk) error {
+	call := map[string]any{"toolCallId": "t1", "kind": ask.Kind, "title": ask.Command}
+	if ask.Command != "" {
+		call["rawInput"] = map[string]any{"command": ask.Command}
+	}
+	if ask.Path != "" {
+		call["title"] = "Write " + ask.Path
+		call["rawInput"] = map[string]any{"file_path": ask.Path, "content": "ok"}
+		call["locations"] = []any{map[string]any{"path": ask.Path}}
+	}
+	id, err := a.request(call)
+	if err != nil {
+		return err
+	}
+	if id == "once" && ask.Kind == "edit" && ask.Path != "" {
+		if err := os.MkdirAll(filepath.Dir(ask.Path), 0o750); err != nil {
+			return err
+		}
+		if err := os.WriteFile(ask.Path, []byte("ok"), 0o600); err != nil {
+			return err
+		}
+	}
+	return a.chunk("ask=" + ask.Kind + ":" + id + "\n")
+}
+
+// request sends one session/request_permission for call and returns the
+// option id the client chose ("" when it cancelled). The options come in an
+// order that makes "pick the first one" wrong.
+func (a *agent) request(call map[string]any) (string, error) {
 	const reqID = 9001
 	err := a.send(map[string]any{
 		"jsonrpc": "2.0", "id": reqID, "method": "session/request_permission",
 		"params": map[string]any{
 			"sessionId": "s1",
+			"toolCall":  call,
 			"options": []any{
 				map[string]any{"optionId": "no", "kind": "reject_once", "name": "No"},
 				map[string]any{"optionId": "always", "kind": "allow_always", "name": "Always"},
@@ -208,12 +298,12 @@ func (a *agent) askPermission() error {
 		},
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	for {
 		m, err := a.next()
 		if err != nil {
-			return err
+			return "", err
 		}
 		if m.Method != "" || string(m.ID) != fmt.Sprint(reqID) {
 			continue
@@ -225,7 +315,7 @@ func (a *agent) askPermission() error {
 			} `json:"outcome"`
 		}
 		_ = json.Unmarshal(m.Result, &res)
-		return a.chunk("permission=" + res.Outcome.OptionID)
+		return res.Outcome.OptionID, nil
 	}
 }
 

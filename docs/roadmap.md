@@ -54,7 +54,8 @@ Every card ends the same way: `make check` green, then a commit.
 | Installed profiles named when a CLI is missing | ✅ card 27 |
 | Cost and tokens per **accepted** run in `stats` | ✅ card 28 |
 | ACP worker transport (one protocol instead of per-CLI flags) | ✅ card 29 (Done 2026-12-01) |
-| One permission policy, answered by delegate for every worker | ⬜ card 30 |
+| One permission policy, answered by delegate for every worker | ✅ card 30 (Done 2026-12-01) |
+| `doctor` checks that each ACP profile's agent is logged in | ⬜ card 30b |
 | `--events`: compact progress stream while the worker runs | ⬜ card 31 |
 | `delegate resume`: answer a `needs_input` run in the same worktree | ⬜ card 32 |
 | `delegate mcp`: delegate as an MCP server, long runs as MCP Tasks | ⬜ card 33 |
@@ -530,7 +531,17 @@ protocol to any listed agent.
 - Idioms: `encoding/json` `Decoder` over a pipe, JSON-RPC id matching,
   a goroutine per direction, `context` cancellation, `sync.WaitGroup`.
 
-### 30 ⬜ One permission policy for every worker (about 2 hours, after 29)
+### 30 ✅ One permission policy for every worker (about 2 hours, after 29)
+
+**Done 2026-12-01.** `permissions: {allow, deny}` in the user file (a repo file that
+sets it is an error), `acp_mode` per ACP profile (sent as `session/set_mode`; `_meta`
+`permissionMode` does not change the mode), `denied` in the result. Patterns match the
+whole trimmed command with `*` as any run of characters; compound or redirected
+commands (`; & | `` ` `` $( < >`, newline) are always denied, and so are edits outside the
+workdir. The default `allow` is the Claude exec allow-list. The `doctor` auth check is
+not in this card: see 30b.
+
+Original plan:
 
 With ACP the worker asks the client (`session/request_permission`) before a
 tool call. delegate answers from one policy instead of per-CLI flags like
@@ -538,7 +549,8 @@ tool call. delegate answers from one policy instead of per-CLI flags like
 
 - Policy in the user config only (a repo must not widen it):
   `permissions: {allow: ["go *", "make *", "git commit *"], deny: [...]}`;
-  default: deny everything except file edits inside the workdir.
+  ~~default: deny everything except file edits inside the workdir.~~
+  (superseded: the default is the Claude exec allow-list)
 - Deny wins over allow; anything unmatched is denied and listed in the result
   as `"denied": [{"tool": ..., "input": ...}]` so the planner sees why a
   worker could not run tests.
@@ -549,6 +561,11 @@ tool call. delegate answers from one policy instead of per-CLI flags like
   delegate.
 - Idioms: `path.Match`, `filepath.Rel` + `strings.HasPrefix(rel, "..")` for
   escapes.
+
+### 30b ⬜ `doctor` checks the ACP agent is logged in
+
+`doctor` checks that each ACP profile's agent is logged in, via `auth/status_update`
+after `session/new`, no prompt sent.
 
 ### 31 ⬜ `--events`: progress while the worker runs (about 1 hour, after 29)
 

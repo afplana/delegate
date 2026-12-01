@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afplana/delegate/internal/acp"
 	"github.com/afplana/delegate/internal/config"
 	"github.com/afplana/delegate/internal/plan"
 	"github.com/afplana/delegate/internal/runner"
@@ -41,6 +42,7 @@ type result struct {
 	Question     string         `json:"question,omitempty"`    // what the worker needs answered
 	StopReason   string         `json:"stop_reason,omitempty"` // ACP stop reason; absent for exec profiles
 	Usage        *usage         `json:"usage,omitempty"`       // absent when the CLI's output could not be parsed
+	Denied       []acp.Denial   `json:"denied,omitempty"`      // ACP permission requests the policy refused
 	Verify       []verifyResult `json:"verify,omitempty"`
 	LogDir       string         `json:"log_dir,omitempty"`
 	Error        string         `json:"error,omitempty"`
@@ -107,7 +109,7 @@ func runTask(ctx context.Context, args []string, stdout, stderr io.Writer, cfg c
 		return 2
 	}
 
-	res := execute(ctx, f, cfg)
+	res := execute(ctx, f, cfg, stderr)
 	line, err := json.Marshal(res)
 	if err != nil {
 		fmt.Fprintf(stderr, "delegate: encode result: %v\n", err)
@@ -126,7 +128,7 @@ func runTask(ctx context.Context, args []string, stdout, stderr io.Writer, cfg c
 }
 
 // execute does one run. Failures of delegate itself become status "error".
-func execute(ctx context.Context, f runFlags, cfg config.Config) result {
+func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Writer) result {
 	start := time.Now()
 	res := result{
 		RunID:        newRunID(start),
@@ -165,6 +167,9 @@ func execute(ctx context.Context, f runFlags, cfg config.Config) result {
 	profile, err := config.Lookup(cfg.Profiles, f.profile)
 	if err != nil {
 		return fail(err)
+	}
+	if profile.Transport == runner.TransportACP && profile.ACPMode == "" {
+		fmt.Fprintf(stderr, "delegate: profile %q has transport acp but no acp_mode: the agent decides permissions itself and delegate's permissions policy is not applied\n", profile.Name)
 	}
 	// Checked before the worktree exists, so a missing CLI leaves nothing behind.
 	if _, err := findCommand(cfg, profile, isDefault); err != nil {
@@ -207,9 +212,10 @@ func execute(ctx context.Context, f runFlags, cfg config.Config) result {
 	if err := writeLogs(logDir, map[string]string{"prompt.md": prompt}); err != nil {
 		return fail(err)
 	}
-	out, err := runner.Run(ctx, profile, runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}})
+	out, err := runner.Run(ctx, profile, runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}, Policy: cfg.Permissions})
 	if err != nil {
 		// Keep whatever the worker produced: a failed run is when the logs matter.
+		res.Denied = out.Denied
 		return fail(errors.Join(err, writeRunLogs(logDir, out)))
 	}
 	if err := writeRunLogs(logDir, out); err != nil {
@@ -238,6 +244,7 @@ func execute(ctx context.Context, f runFlags, cfg config.Config) result {
 
 	res.ExitCode = out.ExitCode
 	res.StopReason = out.StopReason
+	res.Denied = out.Denied
 	reply := out.Output
 	if out.Usage != nil {
 		res.Usage = &usage{

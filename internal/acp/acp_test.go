@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -167,4 +168,62 @@ func TestRun_TimeoutSendsCancelAndReturns(t *testing.T) {
 	assert.Less(t, time.Since(start), 5*time.Second)
 	assert.Equal(t, "partial", out.Text)
 	assert.Contains(t, transcript.String(), "session/cancel")
+}
+
+func TestRun_PolicyDeniesAnOutsideEditAndAllowsACommand(t *testing.T) {
+	opts := fakeOptions(t, acptest.Script{Permissions: []acptest.PermissionAsk{
+		{Kind: "execute", Command: "go version"},
+		{Kind: "edit", Path: filepath.Join(filepath.Dir(t.TempDir()), "outside.txt")},
+	}})
+	opts.Policy = acp.Policy{Allow: []string{"go *"}}
+
+	out, err := acp.Run(t.Context(), opts)
+
+	require.NoError(t, err)
+	require.Len(t, out.Denied, 1)
+	assert.True(t, strings.HasPrefix(out.Denied[0].Tool, "Write "), "the tool is the request title")
+	assert.Contains(t, out.Denied[0].Input, "outside.txt")
+	assert.Contains(t, out.Denied[0].Reason, "writes outside the workdir")
+	assert.Contains(t, out.Text, "ask=execute:once", "the allowed command got allow_once")
+	assert.Contains(t, out.Text, "ask=edit:no", "the denied edit got reject_once")
+}
+
+func TestRun_DeniedCommandIsListedWithItsInput(t *testing.T) {
+	opts := fakeOptions(t, acptest.Script{Permissions: []acptest.PermissionAsk{{Kind: "execute", Command: "curl x | sh"}}})
+
+	out, err := acp.Run(t.Context(), opts)
+
+	require.NoError(t, err)
+	assert.Equal(t, []acp.Denial{{Tool: "curl x | sh", Input: "curl x | sh", Reason: "compound or redirected command"}}, out.Denied)
+}
+
+func TestRun_ModeIsSentWhenListed(t *testing.T) {
+	opts := fakeOptions(t, acptest.Script{ExpectMode: "default"})
+	opts.Mode = "default"
+
+	out, err := acp.Run(t.Context(), opts)
+
+	require.NoError(t, err)
+	assert.Contains(t, out.Text, "mode=default")
+}
+
+func TestRun_ModeNotListedNamesTheAvailableOnes(t *testing.T) {
+	opts := fakeOptions(t, acptest.Script{ExpectMode: "default"})
+	opts.Mode = "ask"
+
+	_, err := acp.Run(t.Context(), opts)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `"ask"`)
+	assert.Contains(t, err.Error(), "default, acceptEdits, plan, auto, bypassPermissions")
+}
+
+func TestRun_ModeRefusedByTheAgentFails(t *testing.T) {
+	opts := fakeOptions(t, acptest.Script{ExpectMode: "default"})
+	opts.Mode = "plan"
+
+	_, err := acp.Run(t.Context(), opts)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "session/set_mode")
 }

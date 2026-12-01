@@ -194,12 +194,28 @@ profiles:
     command: claude-agent-acp
     transport: acp
     timeout: 30m
+    acp_mode: default
     acp_meta:
       claudeCode:
         options:
           model: sonnet
           settingSources: ["project"]
           extraArgs: {strict-mcp-config: null}
+```
+
+`acp_mode: default` makes the Claude adapter ask before shell commands and file writes
+(its default mode, `auto`, never asks). delegate answers every request from the
+`permissions` policy in your user config (a repo file cannot set it): shell commands must
+match an `allow` pattern and no `deny` pattern, compound commands (`;`, `&`, `|`,
+redirects, `$(`) are always denied, and file edits outside the worktree are always
+denied. Refusals are listed in the result as `denied`. `allow` defaults to the Claude
+exec allow-list (`go *`, `make *`, `git commit *`, ...); setting it replaces that list.
+
+```yaml
+# ~/.config/delegate/config.yaml
+permissions:
+  allow: ["go *", "make *", "git status"]
+  deny: ["git push *"]
 ```
 
 Every prompt starts with a short worker contract (unattended, no questions,
