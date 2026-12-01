@@ -1,14 +1,20 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"time"
 
+	"github.com/afplana/delegate/internal/acp"
 	"github.com/afplana/delegate/internal/config"
+	"github.com/afplana/delegate/internal/runner"
 	"github.com/afplana/delegate/skills"
 )
 
@@ -17,10 +23,50 @@ type warning string
 
 func (w warning) Error() string { return string(w) }
 
-// runDoctor checks git, the state dir, the default profile binary and the
-// installed skill; it prints one line per check and returns 1 if any check
-// fails. Warnings are printed but do not fail.
-func runDoctor(stdout io.Writer, cfg config.Config) int {
+// acpLoginTimeout bounds one ACP login check.
+var acpLoginTimeout = 30 * time.Second
+
+// acpLogin checks that an ACP profile's agent is logged in: it starts the
+// agent, plays initialize and session/new (never a prompt) and reads the
+// login status the agent reports. The account's email is never shown.
+func acpLogin(ctx context.Context, profile runner.Profile) (string, error) {
+	if _, err := exec.LookPath(profile.Command); err != nil {
+		return "", warning(profile.Command + " not on PATH; login not checked")
+	}
+	dir, err := os.MkdirTemp("", "delegate-doctor-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	ctx, cancel := context.WithTimeout(ctx, acpLoginTimeout)
+	defer cancel()
+	status, err := acp.Login(ctx, acp.Options{
+		Command: profile.Command,
+		Args:    profile.Args,
+		Dir:     dir,
+		Meta:    profile.ACPMeta,
+	})
+	if err != nil {
+		return "", err
+	}
+	switch status.State {
+	case "authenticated":
+		if status.Label != "" {
+			return fmt.Sprintf("logged in (%s)", status.Label), nil
+		}
+		return "logged in", nil
+	case "unauthenticated":
+		return "", errors.New("not logged in; log the agent CLI in (e.g. claude auth login)")
+	default:
+		return "", warning("the agent reported no login status")
+	}
+}
+
+// runDoctor checks git, the state dir, the default profile binary, the
+// installed skill and, for each ACP profile, that its agent is logged in
+// (initialize and session/new only, no prompt); it prints one line per check
+// and returns 1 if any check fails. Warnings are printed but do not fail.
+func runDoctor(ctx context.Context, stdout io.Writer, cfg config.Config) int {
 	checks := []struct {
 		name  string
 		check func() (string, error)
@@ -69,6 +115,19 @@ func runDoctor(stdout io.Writer, cfg config.Config) int {
 				return filepath.Join(dir, "SKILL.md"), nil
 			},
 		},
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Profiles)) {
+		profile := cfg.Profiles[name]
+		if profile.Transport != runner.TransportACP {
+			continue
+		}
+		checks = append(checks, struct {
+			name  string
+			check func() (string, error)
+		}{
+			name:  "acp login " + name,
+			check: func() (string, error) { return acpLogin(ctx, profile) },
+		})
 	}
 
 	failed := false

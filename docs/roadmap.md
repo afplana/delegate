@@ -55,7 +55,7 @@ Every card ends the same way: `make check` green, then a commit.
 | Cost and tokens per **accepted** run in `stats` | ✅ card 28 |
 | ACP worker transport (one protocol instead of per-CLI flags) | ✅ card 29 (Done 2026-12-01) |
 | One permission policy, answered by delegate for every worker | ✅ card 30 (Done 2026-12-01) |
-| `doctor` checks that each ACP profile's agent is logged in | ⬜ card 30b |
+| `doctor` checks that each ACP profile's agent is logged in | ✅ card 30b (Done 2026-12-01) |
 | `--events`: compact progress stream while the worker runs | ⬜ card 31 |
 | `delegate resume`: answer a `needs_input` run in the same worktree | ⬜ card 32 |
 | `delegate mcp`: delegate as an MCP server, long runs as MCP Tasks | ⬜ card 33 |
@@ -562,7 +562,11 @@ tool call. delegate answers from one policy instead of per-CLI flags like
 - Idioms: `path.Match`, `filepath.Rel` + `strings.HasPrefix(rel, "..")` for
   escapes.
 
-### 30b ⬜ `doctor` checks the ACP agent is logged in
+### 30b ✅ `doctor` checks the ACP agent is logged in
+
+**Done 2026-12-01.** `doctor` plays `initialize` and `session/new` for each ACP profile and reports `ok`
+(with the account label, never the email), `FAIL` when not logged in, or `WARN` when the agent reports
+nothing or its command is missing.
 
 `doctor` checks that each ACP profile's agent is logged in, via `auth/status_update`
 after `session/new`, no prompt sent.

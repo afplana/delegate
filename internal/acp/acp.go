@@ -113,14 +113,46 @@ type client struct {
 	closed  bool // reader finished; no more responses will arrive
 	denied  []Denial
 	opts    Options
+	auth    LoginStatus
 
 	done chan struct{} // closed when the reader goroutine ends
+}
+
+// LoginStatus is what the agent reported about its login. It never holds the
+// account's email.
+type LoginStatus struct {
+	// State is the last auth/status_update state: "authenticated",
+	// "unauthenticated", or "" when the agent reported none.
+	State string
+	// Label names the active account (else the first), "" if none.
+	Label string
 }
 
 // Run starts the agent, plays initialize, session/new and session/prompt, and
 // returns the reply. The agent runs in its own process group, killed before
 // Run returns.
 func Run(ctx context.Context, opts Options) (Outcome, error) {
+	return runAgent(opts, func(c *client) (Outcome, error) { return c.drive(ctx, opts) })
+}
+
+// Login starts the agent, plays initialize and session/new only (never a
+// prompt) and returns the login status the agent reported meanwhile. Prompt,
+// Mode and Policy are ignored.
+func Login(ctx context.Context, opts Options) (LoginStatus, error) {
+	var status LoginStatus
+	_, err := runAgent(opts, func(c *client) (Outcome, error) {
+		if _, err := c.start(ctx, opts); err != nil {
+			return c.partial(), err
+		}
+		status = c.loginStatus()
+		return Outcome{}, nil
+	})
+	return status, err
+}
+
+// runAgent starts the agent, hands the client to play, then always reaps the
+// process group.
+func runAgent(opts Options, play func(c *client) (Outcome, error)) (Outcome, error) {
 	cmd := exec.Command(opts.Command, opts.Args...) //nolint:gosec // G204: command comes from the user's own config
 	cmd.Dir = opts.Dir
 	if len(opts.Env) > 0 {
@@ -151,7 +183,7 @@ func Run(ctx context.Context, opts Options) (Outcome, error) {
 	}
 	go c.read(stdout)
 
-	out, runErr := c.drive(ctx, opts)
+	out, runErr := play(c)
 	out.Denied = c.deniedCopy()
 
 	// Always reap: kill the group (the agent's children too), then wait.
@@ -205,8 +237,23 @@ func (c *client) finish(out Outcome, usage *Usage) Outcome {
 	return out
 }
 
-// drive plays the protocol. It does not reap the process.
-func (c *client) drive(ctx context.Context, opts Options) (Outcome, error) {
+func (c *client) loginStatus() LoginStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.auth
+}
+
+type sessionInfo struct {
+	SessionID string `json:"sessionId"`
+	Modes     *struct {
+		AvailableModes []struct {
+			ID string `json:"id"`
+		} `json:"availableModes"`
+	} `json:"modes"`
+}
+
+// start plays initialize and session/new and returns the new session.
+func (c *client) start(ctx context.Context, opts Options) (sessionInfo, error) {
 	if _, err := c.call(ctx, "initialize", map[string]any{
 		"protocolVersion": 1,
 		"clientCapabilities": map[string]any{
@@ -214,7 +261,7 @@ func (c *client) drive(ctx context.Context, opts Options) (Outcome, error) {
 			"terminal": false,
 		},
 	}); err != nil {
-		return c.partial(), err
+		return sessionInfo{}, err
 	}
 
 	newParams := map[string]any{"cwd": opts.Dir, "mcpServers": []any{}}
@@ -223,18 +270,20 @@ func (c *client) drive(ctx context.Context, opts Options) (Outcome, error) {
 	}
 	raw, err := c.call(ctx, "session/new", newParams)
 	if err != nil {
-		return c.partial(), err
+		return sessionInfo{}, err
 	}
-	var session struct {
-		SessionID string `json:"sessionId"`
-		Modes     *struct {
-			AvailableModes []struct {
-				ID string `json:"id"`
-			} `json:"availableModes"`
-		} `json:"modes"`
-	}
+	var session sessionInfo
 	if err := json.Unmarshal(raw, &session); err != nil || session.SessionID == "" {
-		return c.partial(), fmt.Errorf("acp session/new: no sessionId in response %s", raw)
+		return sessionInfo{}, fmt.Errorf("acp session/new: no sessionId in response %s", raw)
+	}
+	return session, nil
+}
+
+// drive plays the protocol. It does not reap the process.
+func (c *client) drive(ctx context.Context, opts Options) (Outcome, error) {
+	session, err := c.start(ctx, opts)
+	if err != nil {
+		return c.partial(), err
 	}
 	if opts.Mode != "" {
 		var ids []string
@@ -529,7 +578,39 @@ func (c *client) handleRequest(m message) {
 	answer("reject_once", "reject_always")
 }
 
+// recordAuth keeps the state and the active account's label of an
+// auth/status_update; the last one wins. The email is never read.
+func (c *client) recordAuth(params json.RawMessage) {
+	var p struct {
+		State    string `json:"state"`
+		Accounts []struct {
+			Label  string `json:"label"`
+			Active bool   `json:"active"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return
+	}
+	var label string
+	if len(p.Accounts) > 0 {
+		label = p.Accounts[0].Label
+	}
+	for _, a := range p.Accounts {
+		if a.Active {
+			label = a.Label
+			break
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.auth = LoginStatus{State: p.State, Label: label}
+}
+
 func (c *client) handleNotification(m message) {
+	if m.Method == "auth/status_update" {
+		c.recordAuth(m.Params)
+		return
+	}
 	if m.Method != "session/update" {
 		return // logged in the transcript, otherwise ignored
 	}
