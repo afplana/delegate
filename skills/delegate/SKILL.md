@@ -89,7 +89,9 @@ delegate run --task <plan-file> --repo <repo> --profile <profile> \
 ```
 
 Pass every command from the plan's acceptance criteria as a `--verify` (one
-flag each). Optional flags: `--timeout 45m` (default 30m), `--in-place`.
+flag each). Optional flags: `--timeout 45m` (default 30m), `--in-place`,
+`--events` (progress lines as JSON on stderr; read the tail of the background
+output only when a run looks stuck, never poll it).
 
 Wait for the completion notification, then read the single JSON line:
 

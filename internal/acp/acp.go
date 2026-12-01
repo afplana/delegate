@@ -50,6 +50,10 @@ type Options struct {
 	// Policy answers the agent's permission requests; Dir is the workdir
 	// edits must stay inside.
 	Policy Policy
+	// OnEvent, when set, gets one Event per progress milestone. It is called
+	// from the reader goroutine and from permission answers, possibly
+	// concurrently, and must never block.
+	OnEvent func(Event)
 }
 
 // Usage is what the prompt consumed, with the same meaning as runner.Usage.
@@ -114,6 +118,7 @@ type client struct {
 	denied  []Denial
 	opts    Options
 	auth    LoginStatus
+	events  *tracker // nil when opts.OnEvent is nil
 
 	done chan struct{} // closed when the reader goroutine ends
 }
@@ -180,6 +185,9 @@ func runAgent(opts Options, play func(c *client) (Outcome, error)) (Outcome, err
 		pending:    map[int64]chan response{},
 		opts:       opts,
 		done:       make(chan struct{}),
+	}
+	if opts.OnEvent != nil {
+		c.events = newTracker(opts.Dir)
 	}
 	go c.read(stdout)
 
@@ -575,6 +583,9 @@ func (c *client) handleRequest(m message) {
 	c.mu.Lock()
 	c.denied = append(c.denied, d)
 	c.mu.Unlock()
+	if c.opts.OnEvent != nil {
+		c.opts.OnEvent(Event{Event: EventPermissionDenied, Kind: r.Kind, Reason: d.Reason})
+	}
 	answer("reject_once", "reject_always")
 }
 
@@ -613,6 +624,21 @@ func (c *client) handleNotification(m message) {
 	}
 	if m.Method != "session/update" {
 		return // logged in the transcript, otherwise ignored
+	}
+	// The tracker reads the raw update on its own: a real tool_call carries
+	// content as an array, which the typed struct below cannot decode.
+	if c.events != nil {
+		var raw struct {
+			Update json.RawMessage `json:"update"`
+		}
+		if json.Unmarshal(m.Params, &raw) == nil {
+			c.mu.Lock()
+			events := c.events.update(raw.Update)
+			c.mu.Unlock()
+			for _, ev := range events {
+				c.opts.OnEvent(ev)
+			}
+		}
 	}
 	var p struct {
 		Update struct {
