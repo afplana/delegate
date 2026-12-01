@@ -52,6 +52,8 @@ type Profile struct {
 	Transport string
 	// ACPMeta is sent as _meta in the ACP session/new request.
 	ACPMeta map[string]any
+	// ACPMode is requested with session/set_mode after session/new.
+	ACPMode string
 }
 
 // Task is the work handed to the worker.
@@ -61,6 +63,8 @@ type Task struct {
 	Dir string
 	// Env holds extra "KEY=value" variables, added to the parent environment.
 	Env []string
+	// Policy answers an ACP worker's permission requests.
+	Policy acp.Policy
 }
 
 // Result is what happened when the task ran.
@@ -78,6 +82,8 @@ type Result struct {
 	Usage *Usage
 	// Transcript is the ACP message log, one JSON line per message.
 	Transcript string
+	// Denied lists the permission requests the policy refused (ACP only).
+	Denied []acp.Denial
 }
 
 // Run executes task with profile and reports the result.
@@ -146,8 +152,10 @@ func runACP(ctx context.Context, profile Profile, task Task) (Result, error) {
 		Prompt:     task.Prompt,
 		Meta:       profile.ACPMeta,
 		Transcript: &transcript,
+		Mode:       profile.ACPMode,
+		Policy:     task.Policy,
 	})
-	res := Result{Output: out.Text, Stderr: out.Stderr, StopReason: out.StopReason, Transcript: transcript.String()}
+	res := Result{Output: out.Text, Stderr: out.Stderr, StopReason: out.StopReason, Transcript: transcript.String(), Denied: out.Denied}
 	if u := out.Usage; u != nil {
 		res.Usage = &Usage{
 			InputTokens:      u.InputTokens,

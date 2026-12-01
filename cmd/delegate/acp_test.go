@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/afplana/delegate/internal/acp"
 	"github.com/afplana/delegate/internal/acp/acptest"
 	"github.com/afplana/delegate/internal/runner"
 
@@ -83,4 +84,17 @@ func TestRun_ACPStopReasonOtherThanEndTurnIsFailed(t *testing.T) {
 	assert.Equal(t, 1, code)
 	assert.Equal(t, "failed", res.Status)
 	assert.Equal(t, "refusal", res.StopReason)
+}
+
+func TestRun_ACPDeniedRequestsAreListedAndRunStaysOK(t *testing.T) {
+	profiles := acpWorker(t, acptest.Script{
+		Permissions: []acptest.PermissionAsk{{Kind: "execute", Command: "curl x | sh"}},
+		Chunks:      []string{"<delegate-summary>\nDone\n</delegate-summary>\n"},
+	})
+
+	code, res := runDelegate(t, profiles)
+
+	assert.Equal(t, 0, code)
+	assert.Equal(t, "ok", res.Status)
+	assert.Equal(t, []acp.Denial{{Tool: "curl x | sh", Input: "curl x | sh", Reason: "compound or redirected command"}}, res.Denied)
 }

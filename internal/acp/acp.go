@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -43,6 +44,12 @@ type Options struct {
 	Meta map[string]any
 	// Transcript receives every message in both directions, one JSON line each.
 	Transcript io.Writer
+	// Mode, when set, is the session mode requested with session/set_mode
+	// after session/new (the agent only asks permission in some modes).
+	Mode string
+	// Policy answers the agent's permission requests; Dir is the workdir
+	// edits must stay inside.
+	Policy Policy
 }
 
 // Usage is what the prompt consumed, with the same meaning as runner.Usage.
@@ -62,6 +69,8 @@ type Outcome struct {
 	StopReason string
 	Usage      *Usage
 	Stderr     string
+	// Denied lists every permission request the policy refused.
+	Denied []Denial
 }
 
 // rpcError is a JSON-RPC error object.
@@ -102,6 +111,8 @@ type client struct {
 	text    strings.Builder
 	cost    *float64
 	closed  bool // reader finished; no more responses will arrive
+	denied  []Denial
+	opts    Options
 
 	done chan struct{} // closed when the reader goroutine ends
 }
@@ -135,11 +146,13 @@ func Run(ctx context.Context, opts Options) (Outcome, error) {
 		stdin:      stdin,
 		transcript: opts.Transcript,
 		pending:    map[int64]chan response{},
+		opts:       opts,
 		done:       make(chan struct{}),
 	}
 	go c.read(stdout)
 
 	out, runErr := c.drive(ctx, opts)
+	out.Denied = c.deniedCopy()
 
 	// Always reap: kill the group (the agent's children too), then wait.
 	_ = stdin.Close()
@@ -162,6 +175,12 @@ func tail(s string) string {
 		return "(empty)"
 	}
 	return s
+}
+
+func (c *client) deniedCopy() []Denial {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.denied)
 }
 
 // partial is what was collected so far, for error returns.
@@ -208,9 +227,28 @@ func (c *client) drive(ctx context.Context, opts Options) (Outcome, error) {
 	}
 	var session struct {
 		SessionID string `json:"sessionId"`
+		Modes     *struct {
+			AvailableModes []struct {
+				ID string `json:"id"`
+			} `json:"availableModes"`
+		} `json:"modes"`
 	}
 	if err := json.Unmarshal(raw, &session); err != nil || session.SessionID == "" {
 		return c.partial(), fmt.Errorf("acp session/new: no sessionId in response %s", raw)
+	}
+	if opts.Mode != "" {
+		var ids []string
+		if session.Modes != nil {
+			for _, m := range session.Modes.AvailableModes {
+				ids = append(ids, m.ID)
+			}
+		}
+		if len(ids) > 0 && !slices.Contains(ids, opts.Mode) {
+			return c.partial(), fmt.Errorf("acp session/set_mode: the agent has no mode %q (available: %s); fix acp_mode in the profile", opts.Mode, strings.Join(ids, ", "))
+		}
+		if _, err := c.call(ctx, "session/set_mode", map[string]any{"sessionId": session.SessionID, "modeId": opts.Mode}); err != nil {
+			return c.partial(), err
+		}
 	}
 
 	id, ch, err := c.send("session/prompt", map[string]any{
@@ -441,7 +479,7 @@ func (c *client) deliver(m message) {
 }
 
 // handleRequest answers an agent-to-client request. Only permission requests
-// are supported; card 30 replaces the answer with a policy.
+// are supported; Decide applies the policy.
 func (c *client) handleRequest(m message) {
 	if m.Method != "session/request_permission" {
 		c.reply(m.ID, nil, &rpcError{Code: -32601, Message: "method not found"})
@@ -454,15 +492,41 @@ func (c *client) handleRequest(m message) {
 		} `json:"options"`
 	}
 	_ = json.Unmarshal(m.Params, &p)
-	for _, kind := range []string{"allow_once", "allow_always"} {
-		for _, o := range p.Options {
-			if o.Kind == kind {
-				c.reply(m.ID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": o.OptionID}}, nil)
-				return
+	pick := func(kinds ...string) (string, bool) {
+		for _, kind := range kinds {
+			for _, o := range p.Options {
+				if o.Kind == kind {
+					return o.OptionID, true
+				}
 			}
 		}
+		return "", false
 	}
-	c.reply(m.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}, nil)
+	answer := func(kinds ...string) {
+		if id, ok := pick(kinds...); ok {
+			c.reply(m.ID, map[string]any{"outcome": map[string]any{"outcome": "selected", "optionId": id}}, nil)
+			return
+		}
+		c.reply(m.ID, map[string]any{"outcome": map[string]any{"outcome": "cancelled"}}, nil)
+	}
+
+	r := requestFrom(m.Params)
+	allow, reason := Decide(c.opts.Policy, c.opts.Dir, r)
+	if allow {
+		answer("allow_once", "allow_always")
+		return
+	}
+	d := Denial{Tool: r.Title, Input: r.Command, Reason: reason}
+	if d.Tool == "" {
+		d.Tool = r.Kind
+	}
+	if d.Input == "" {
+		d.Input = strings.Join(r.Paths, ", ")
+	}
+	c.mu.Lock()
+	c.denied = append(c.denied, d)
+	c.mu.Unlock()
+	answer("reject_once", "reject_always")
 }
 
 func (c *client) handleNotification(m message) {

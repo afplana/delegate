@@ -97,8 +97,8 @@ from `result.usage` and `cost_usd` from the last USD `usage_update`. `prompt_via
 reply travel in the protocol. `acp_meta` (only with `acp`) is sent as `_meta` in
 `session/new`, e.g. to isolate the Claude adapter from the user's setup. `transport` and
 `acp_meta` are user-file-only: a repo file that sets them is an error naming the file and
-key. Permission requests are answered with the first `allow_once` (else `allow_always`)
-option until card 30 adds a policy. When the profile timeout fires, delegate sends
+key. Permission requests are answered from the `permissions` policy (below). When the
+profile timeout fires, delegate sends
 `session/cancel`, waits up to 2 s, then kills the agent's process group.
 
 ```yaml
@@ -114,6 +114,44 @@ profiles:
           settingSources: ["project"]
           extraArgs: {strict-mcp-config: null}
 ```
+
+### `acp_mode` and `permissions` (card 30)
+
+`acp_mode` (only with `acp`, user file only) is sent as `session/set_mode` right after
+`session/new`. Without `acp_mode: default` the Claude adapter starts in mode `auto` and
+never asks, so the policy would never run. Setting `permissionMode` through `acp_meta` does
+**not** change the mode (verified 2026-12-01, claude-agent-acp 0.108.0); only
+`session/set_mode` does. When the agent lists `modes.availableModes` and the mode is not
+among them, the run fails naming the available ids.
+
+`permissions` (top level, user file only; a repo file that sets it is an error naming the
+file and key) answers every `session/request_permission` from one policy:
+
+```yaml
+permissions:
+  allow: ["go *", "make *", "git status"]
+  deny: ["git push *"]
+```
+
+- Shell commands (`kind: execute`): denied when empty, or when they contain any of
+  `; & | `` ` `` `$(` `<` `>` or a newline (compound or redirected command, always denied);
+  then denied when a `deny` pattern matches (deny wins), allowed when an `allow` pattern
+  matches, else denied. A pattern is matched against the whole trimmed command: `*` matches
+  any run of characters (spaces and `/` included), everything else is literal, so `go *`
+  matches `go test ./...` but not `gofmt -l .`, and `git status` matches only itself.
+- File edits (`edit`, `delete`, `move`): allowed only when every path is inside the workdir
+  (relative paths resolve against it; symlinks are resolved on both sides, because the agent
+  reports resolved paths). Writes outside the workdir are denied whatever the policy says.
+- `read`, `search`, `think` are allowed. Every other kind (`fetch`, `switch_mode`, `other`)
+  is denied.
+- Default `allow`: the shell patterns of the Claude exec allow-list (`claudeAllowedTools`
+  without `Bash(`...`)`), no `deny`. A set `allow` or `deny` in the user file replaces that
+  list; an empty pattern is an error naming the key.
+- The policy only sees what the agent asks about: read-only commands such as `ls -la` ran
+  without any request (verified 2026-12-01), so they are outside the policy.
+- Allowed requests get the `allow_once` option (else `allow_always`); denied ones get
+  `reject_once` (else `reject_always`, else outcome `cancelled`), and each is listed in the
+  result as `denied` (see Result contract).
 
 ### ACP transport spike (card 29, 2026-11-30)
 
@@ -173,6 +211,7 @@ message logged. The worker answered three isolation questions and wrote one file
   "diffstat": "3 files changed, 40 insertions(+), 2 deletions(-)",
   "summary": "worker's own summary, extracted from its output",
   "usage": {"input_tokens": 120, "output_tokens": 45, "cache_read_tokens": 9000, "cache_write_tokens": 300, "cost_usd": 0.0123},
+  "denied": [{"tool": "curl x | sh", "input": "curl x | sh", "reason": "compound or redirected command"}],
   "verify": [{"cmd": "go test ./...", "exit": 0, "timed_out": false, "tail": "last 30 lines"}],
   "log_dir": "~/.local/state/delegate/runs/20261013-142900-ab12",
   "question": "only when the worker asked one in a <delegate-question> block",
@@ -195,6 +234,11 @@ mixed into `files_changed` with `--in-place`.
 `out_of_scope` appears only when the plan has a `# Files` section and some
 changed file matches none of its entries (exact path, `dir/` or `dir/**`, or a
 `path.Match` glob). Like `verify`, it never changes `status`.
+
+`denied` appears only for ACP profiles, when the `permissions` policy refused a request:
+`tool` is the request's title (or its kind), `input` the command or the paths, `reason`
+why. Like `verify`, it never changes `status`: the planner reads it to see why a worker
+could not run something.
 
 `verify` appears only with `--verify`: one entry per command, run with `sh -c` in
 the workdir after the worker, in order, all of them even after a failure, with

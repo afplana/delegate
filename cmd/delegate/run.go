@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afplana/delegate/internal/acp"
 	"github.com/afplana/delegate/internal/config"
 	"github.com/afplana/delegate/internal/plan"
 	"github.com/afplana/delegate/internal/runner"
@@ -41,6 +42,7 @@ type result struct {
 	Question     string         `json:"question,omitempty"`    // what the worker needs answered
 	StopReason   string         `json:"stop_reason,omitempty"` // ACP stop reason; absent for exec profiles
 	Usage        *usage         `json:"usage,omitempty"`       // absent when the CLI's output could not be parsed
+	Denied       []acp.Denial   `json:"denied,omitempty"`      // ACP permission requests the policy refused
 	Verify       []verifyResult `json:"verify,omitempty"`
 	LogDir       string         `json:"log_dir,omitempty"`
 	Error        string         `json:"error,omitempty"`
@@ -207,7 +209,7 @@ func execute(ctx context.Context, f runFlags, cfg config.Config) result {
 	if err := writeLogs(logDir, map[string]string{"prompt.md": prompt}); err != nil {
 		return fail(err)
 	}
-	out, err := runner.Run(ctx, profile, runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}})
+	out, err := runner.Run(ctx, profile, runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}, Policy: cfg.Permissions})
 	if err != nil {
 		// Keep whatever the worker produced: a failed run is when the logs matter.
 		return fail(errors.Join(err, writeRunLogs(logDir, out)))
@@ -238,6 +240,7 @@ func execute(ctx context.Context, f runFlags, cfg config.Config) result {
 
 	res.ExitCode = out.ExitCode
 	res.StopReason = out.StopReason
+	res.Denied = out.Denied
 	reply := out.Output
 	if out.Usage != nil {
 		res.Usage = &usage{

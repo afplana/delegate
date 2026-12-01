@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/afplana/delegate/internal/acp"
 	"github.com/afplana/delegate/internal/runner"
 
 	"go.yaml.in/yaml/v3"
@@ -22,11 +23,18 @@ import (
 type Config struct {
 	Default  string
 	Profiles map[string]runner.Profile
+	// Permissions answers the permission requests of ACP workers.
+	Permissions acp.Policy
 }
 
 // Defaults returns the built-in profiles with DefaultProfile as the default.
+// The default allow list is the shell patterns of claudeAllowedTools.
 func Defaults() Config {
-	return Config{Default: DefaultProfile, Profiles: Builtin()}
+	var allow []string
+	for _, tool := range claudeAllowedTools {
+		allow = append(allow, strings.TrimSuffix(strings.TrimPrefix(tool, "Bash("), ")"))
+	}
+	return Config{Default: DefaultProfile, Profiles: Builtin(), Permissions: acp.Policy{Allow: allow}}
 }
 
 // outputs maps a profile's `output` key to the parser for that CLI's stdout.
@@ -47,6 +55,14 @@ var transports = map[string]string{"exec": runner.TransportExec, "acp": runner.T
 type fileConfig struct {
 	DefaultProfile *string                `yaml:"default_profile"`
 	Profiles       map[string]fileProfile `yaml:"profiles"`
+	Permissions    *filePermissions       `yaml:"permissions"`
+}
+
+// filePermissions is the `permissions` block: shell command patterns for ACP
+// workers. A set list replaces the default one.
+type filePermissions struct {
+	Allow *[]string `yaml:"allow"`
+	Deny  *[]string `yaml:"deny"`
 }
 
 type fileProfile struct {
@@ -58,6 +74,8 @@ type fileProfile struct {
 	Transport *string   `yaml:"transport"`
 	// ACPMeta is sent as _meta in the ACP session/new request.
 	ACPMeta *map[string]any `yaml:"acp_meta"`
+	// ACPMode is requested with session/set_mode after session/new.
+	ACPMode *string `yaml:"acp_mode"`
 }
 
 // WithUserFile merges the user's own config file over c. The user's file is
@@ -89,7 +107,23 @@ func (c Config) merge(path string, trusted bool) (Config, error) {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
 
-	out := Config{Default: c.Default, Profiles: maps.Clone(c.Profiles)}
+	out := Config{Default: c.Default, Profiles: maps.Clone(c.Profiles), Permissions: c.Permissions}
+	if file.Permissions != nil {
+		if !trusted {
+			return Config{}, fmt.Errorf("%s: permissions: not allowed in a repo file (only default_profile and timeout)", path)
+		}
+		for key, list := range map[string]*[]string{"allow": file.Permissions.Allow, "deny": file.Permissions.Deny} {
+			if list != nil && slices.Contains(*list, "") {
+				return Config{}, fmt.Errorf("%s: permissions.%s: empty pattern (remove it, or write the command to match)", path, key)
+			}
+		}
+		if file.Permissions.Allow != nil {
+			out.Permissions.Allow = slices.Clone(*file.Permissions.Allow)
+		}
+		if file.Permissions.Deny != nil {
+			out.Permissions.Deny = slices.Clone(*file.Permissions.Deny)
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(file.Profiles)) {
 		profile, err := mergeProfile(out.Profiles, name, file.Profiles[name], trusted)
 		if err != nil {
@@ -115,7 +149,7 @@ func mergeProfile(profiles map[string]runner.Profile, name string, fp fileProfil
 		if !exists {
 			return runner.Profile{}, errors.New(": a repo file cannot add profiles")
 		}
-		for key, set := range map[string]bool{"command": fp.Command != nil, "args": fp.Args != nil, "output": fp.Output != nil, "prompt_via": fp.PromptVia != nil, "transport": fp.Transport != nil, "acp_meta": fp.ACPMeta != nil} {
+		for key, set := range map[string]bool{"command": fp.Command != nil, "args": fp.Args != nil, "output": fp.Output != nil, "prompt_via": fp.PromptVia != nil, "transport": fp.Transport != nil, "acp_meta": fp.ACPMeta != nil, "acp_mode": fp.ACPMode != nil} {
 			if set {
 				return runner.Profile{}, fmt.Errorf(".%s: not allowed in a repo file (only default_profile and timeout)", key)
 			}
@@ -146,6 +180,12 @@ func mergeProfile(profiles map[string]runner.Profile, name string, fp fileProfil
 			return runner.Profile{}, errors.New(".acp_meta: only valid with transport: acp")
 		}
 		profile.ACPMeta = *fp.ACPMeta
+	}
+	if fp.ACPMode != nil {
+		if profile.Transport != runner.TransportACP {
+			return runner.Profile{}, errors.New(".acp_mode: only valid with transport: acp")
+		}
+		profile.ACPMode = *fp.ACPMode
 	}
 	if fp.PromptVia != nil {
 		via, ok := promptVias[*fp.PromptVia]
