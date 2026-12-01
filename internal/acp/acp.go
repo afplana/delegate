@@ -4,6 +4,7 @@
 package acp
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -21,6 +22,10 @@ import (
 // cancelGrace is how long Run waits for the prompt response after sending
 // session/cancel before it kills the agent.
 const cancelGrace = 2 * time.Second
+
+// maxLineBytes is the longest stdout line the reader accepts; a longer one
+// ends the read like EOF.
+const maxLineBytes = 16 << 20
 
 // stderrTailBytes is how much of the agent's stderr an error message quotes.
 const stderrTailBytes = 2000
@@ -85,6 +90,8 @@ type client struct {
 	stdin io.WriteCloser
 
 	writeMu sync.Mutex // serializes writes to the agent
+
+	handlers sync.WaitGroup // in-flight agent-to-client request answers
 
 	logMu      sync.Mutex // serializes transcript lines from reader and writers
 	transcript io.Writer
@@ -261,8 +268,8 @@ func (c *client) drive(ctx context.Context, opts Options) (Outcome, error) {
 
 func rpcFailure(method string, e *rpcError) error {
 	msg := fmt.Sprintf("acp %s: error %d: %s", method, e.Code, e.Message)
-	if e.Code == -32000 {
-		msg += " (log the agent CLI in (e.g. `claude auth login`))"
+	if e.Code == -32000 && strings.Contains(strings.ToLower(e.Message), "auth") {
+		msg += "; log the agent CLI in (e.g. claude auth login)"
 	}
 	return errors.New(msg)
 }
@@ -360,14 +367,37 @@ func (c *client) log(dir string, raw []byte) {
 	_, _ = c.transcript.Write(append(line, '\n'))
 }
 
+// logRaw appends a transcript line for agent output that is not JSON.
+func (c *client) logRaw(line string) {
+	if c.transcript == nil {
+		return
+	}
+	data, err := json.Marshal(struct {
+		Dir string `json:"dir"`
+		Raw string `json:"raw"`
+	}{"in", line})
+	if err != nil {
+		return
+	}
+	c.logMu.Lock()
+	defer c.logMu.Unlock()
+	_, _ = c.transcript.Write(append(data, '\n'))
+}
+
 // read decodes the agent's stdout until it ends.
 func (c *client) read(r io.Reader) {
 	defer close(c.done)
-	dec := json.NewDecoder(r)
-	for {
-		var raw json.RawMessage
-		if err := dec.Decode(&raw); err != nil {
-			break
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, 64*1024), maxLineBytes)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		raw := json.RawMessage(bytes.Clone(line))
+		if !json.Valid(raw) {
+			c.logRaw(string(line))
+			continue
 		}
 		c.log("in", raw)
 		var m message
@@ -376,13 +406,17 @@ func (c *client) read(r io.Reader) {
 		}
 		switch {
 		case m.Method != "" && len(m.ID) > 0:
-			c.handleRequest(m)
+			// Own goroutine: answering writes to the agent, which must
+			// never stall the reader.
+			c.handlers.Go(func() { c.handleRequest(m) })
 		case m.Method != "":
 			c.handleNotification(m)
 		case len(m.ID) > 0:
 			c.deliver(m)
 		}
 	}
+	// Run kills the agent before waiting on done, so blocked answers fail fast.
+	c.handlers.Wait()
 	c.mu.Lock()
 	c.closed = true
 	for id, ch := range c.pending {

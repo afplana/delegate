@@ -163,7 +163,7 @@ func runACP(ctx context.Context, profile Profile, task Task) (Result, error) {
 			res.TimedOut = true
 			return res, nil
 		}
-		return Result{}, fmt.Errorf("run %s over acp: %w", profile.Command, err)
+		return res, fmt.Errorf("run %s over acp: %w", profile.Command, err)
 	}
 	return res, nil
 }

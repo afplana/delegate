@@ -119,6 +119,29 @@ func TestRun_PromptAuthErrorMentionsLogin(t *testing.T) {
 	assert.Contains(t, err.Error(), "claude auth login")
 }
 
+func TestRun_Code32000WithoutAuthGetsNoLoginHint(t *testing.T) {
+	_, err := acp.Run(t.Context(), fakeOptions(t, acptest.Script{PromptError: &struct {
+		Code    int
+		Message string
+	}{-32000, "server busy"}}))
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "server busy")
+	assert.NotContains(t, err.Error(), "claude auth login")
+}
+
+func TestRun_NonJSONStdoutLineIsLoggedAndSkipped(t *testing.T) {
+	var transcript bytes.Buffer
+	opts := fakeOptions(t, acptest.Script{Chunks: []string{"fine"}, NoiseLine: "warning: not json"})
+	opts.Transcript = &transcript
+
+	out, err := acp.Run(t.Context(), opts)
+
+	require.NoError(t, err)
+	assert.Equal(t, "fine", out.Text)
+	assert.Contains(t, transcript.String(), `{"dir":"in","raw":"warning: not json"}`)
+}
+
 func TestRun_AgentExitingEarlyReportsStderrTail(t *testing.T) {
 	opts := acp.Options{Command: "sh", Args: []string{"-c", "echo boom-from-agent >&2; exit 3"}, Dir: t.TempDir(), Prompt: "x"}
 

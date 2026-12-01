@@ -139,6 +139,18 @@ profiles:
 	assert.Equal(t, "sonnet", p.ACPMeta["claudeCode"].(map[string]any)["options"].(map[string]any)["model"])
 }
 
+func TestWithUserFile_TransportACPClearsExecOnlyFields(t *testing.T) {
+	path := writeYAML(t, "profiles:\n  claude-sonnet:\n    transport: acp\n    args: [\"--x\"]\n")
+
+	cfg, err := config.Defaults().WithUserFile(path)
+
+	require.NoError(t, err)
+	p := cfg.Profiles["claude-sonnet"]
+	assert.Equal(t, runner.TransportACP, p.Transport)
+	assert.Nil(t, p.Parse)
+	assert.Equal(t, runner.PromptArg, p.PromptVia)
+}
+
 func TestWithUserFile_Errors(t *testing.T) {
 	tests := []struct {
 		name, yaml, want string

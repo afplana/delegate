@@ -209,15 +209,11 @@ func execute(ctx context.Context, f runFlags, cfg config.Config) result {
 	}
 	out, err := runner.Run(ctx, profile, runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}})
 	if err != nil {
-		return fail(err)
+		// Keep whatever the worker produced: a failed run is when the logs matter.
+		return fail(errors.Join(err, writeRunLogs(logDir, out)))
 	}
-	if err := writeLogs(logDir, map[string]string{"stdout.log": out.Output, "stderr.log": out.Stderr}); err != nil {
+	if err := writeRunLogs(logDir, out); err != nil {
 		return fail(err)
-	}
-	if out.Transcript != "" {
-		if err := writeLogs(logDir, map[string]string{"acp.jsonl": out.Transcript}); err != nil {
-			return fail(err)
-		}
 	}
 
 	changes, err := ws.Changes(ctx)
@@ -317,6 +313,16 @@ func stateDir() (string, error) {
 		return "", fmt.Errorf("find state dir: %w", err)
 	}
 	return filepath.Join(home, ".local", "state", "delegate"), nil
+}
+
+// writeRunLogs writes the worker's stdout.log and stderr.log, and acp.jsonl
+// when there is a transcript.
+func writeRunLogs(dir string, out runner.Result) error {
+	files := map[string]string{"stdout.log": out.Output, "stderr.log": out.Stderr}
+	if out.Transcript != "" {
+		files["acp.jsonl"] = out.Transcript
+	}
+	return writeLogs(dir, files)
 }
 
 func writeLogs(dir string, files map[string]string) error {

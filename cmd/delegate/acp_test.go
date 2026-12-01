@@ -60,6 +60,21 @@ func TestRun_ACPWorkerReturnsTheSameResult(t *testing.T) {
 	assert.FileExists(t, filepath.Join(res.LogDir, "acp.jsonl"))
 }
 
+func TestRun_ACPErrorKeepsLogs(t *testing.T) {
+	profiles := acpWorker(t, acptest.Script{PromptError: &struct {
+		Code    int
+		Message string
+	}{-32000, "Authentication required"}})
+
+	code, res := runDelegate(t, profiles)
+
+	assert.Equal(t, 1, code)
+	assert.Equal(t, "error", res.Status)
+	assert.Contains(t, res.Error, "claude auth login")
+	assert.FileExists(t, filepath.Join(res.LogDir, "acp.jsonl"))
+	assert.FileExists(t, filepath.Join(res.LogDir, "stderr.log"))
+}
+
 func TestRun_ACPStopReasonOtherThanEndTurnIsFailed(t *testing.T) {
 	profiles := acpWorker(t, acptest.Script{StopReason: "refusal", Chunks: []string{"no"}})
 

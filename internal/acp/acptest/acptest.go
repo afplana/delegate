@@ -40,6 +40,8 @@ type Script struct {
 	// WaitForCancel blocks until session/cancel arrives, then answers the
 	// prompt with stopReason "cancelled".
 	WaitForCancel bool
+	// NoiseLine is printed on stdout, not JSON, before the first response.
+	NoiseLine string
 }
 
 type message struct {
@@ -59,6 +61,11 @@ type agent struct {
 // Serve plays the agent side on r and w until r ends.
 func Serve(r io.Reader, w io.Writer, s Script) error {
 	a := &agent{dec: json.NewDecoder(r), w: w, s: s}
+	if s.NoiseLine != "" {
+		if _, err := io.WriteString(w, s.NoiseLine+"\n"); err != nil {
+			return err
+		}
+	}
 	for {
 		m, err := a.next()
 		if errors.Is(err, io.EOF) {

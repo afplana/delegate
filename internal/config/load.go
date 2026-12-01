@@ -186,5 +186,10 @@ func mergeProfile(profiles map[string]runner.Profile, name string, fp fileProfil
 		}
 		profile.Parse = parse
 	}
+	if profile.Transport == runner.TransportACP {
+		// Exec-only fields inherited from a built-in profile mean nothing here.
+		profile.Parse = nil
+		profile.PromptVia = runner.PromptArg
+	}
 	return profile, nil
 }
