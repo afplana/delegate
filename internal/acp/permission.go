@@ -2,6 +2,9 @@ package acp
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -41,9 +44,9 @@ func Decide(p Policy, workdir string, r Request) (allow bool, reason string) {
 			return false, "writes outside the workdir (the request names no path)"
 		}
 		for _, path := range r.Paths {
-			rel, ok := relInside(workdir, path)
-			if !ok {
-				return false, "writes outside the workdir: " + path
+			rel, why := relInside(workdir, path)
+			if why != "" {
+				return false, why + ": " + path
 			}
 			// EqualFold: macOS and Windows file systems ignore case by default,
 			// so .GIT/hooks is .git/hooks there.
@@ -106,27 +109,41 @@ func matchPattern(pattern, cmd string) bool {
 	return strings.HasSuffix(cmd, last)
 }
 
-// relInside reports whether path is workdir or below it, resolving symlinks on
-// both sides, and returns path relative to workdir ("." for workdir itself).
-func relInside(workdir, path string) (string, bool) {
+const (
+	whyOutside    = "writes outside the workdir"
+	whyUnresolved = "writes through a symlink that does not resolve"
+)
+
+// relInside returns path relative to workdir ("." for workdir itself),
+// resolving symlinks on both sides, or why the write must be denied.
+func relInside(workdir, path string) (rel, why string) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(workdir, path)
 	}
-	base := resolveExisting(workdir)
-	target := resolveExisting(path)
+	base, ok := resolveExisting(workdir)
+	if !ok {
+		return "", whyUnresolved
+	}
+	target, ok := resolveExisting(path)
+	if !ok {
+		return "", whyUnresolved
+	}
 	rel, err := filepath.Rel(base, target)
 	if err != nil || filepath.IsAbs(rel) {
-		return "", false
+		return "", whyOutside
 	}
 	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
+		return "", whyOutside
 	}
-	return rel, true
+	return rel, ""
 }
 
 // resolveExisting resolves symlinks of the longest existing ancestor of p and
-// appends the rest, since the file itself may not exist yet.
-func resolveExisting(p string) string {
+// appends the rest, since the file itself may not exist yet. It fails when a
+// component exists but does not resolve (a symlink to a missing target, a
+// loop, an unreadable directory): a write would follow that link to a place
+// the check cannot see.
+func resolveExisting(p string) (string, bool) {
 	p = filepath.Clean(p)
 	var rest []string
 	for cur := p; ; {
@@ -134,11 +151,14 @@ func resolveExisting(p string) string {
 			for _, name := range slices.Backward(rest) {
 				resolved = filepath.Join(resolved, name)
 			}
-			return resolved
+			return resolved, true
+		}
+		if _, err := os.Lstat(cur); !errors.Is(err, fs.ErrNotExist) {
+			return "", false
 		}
 		parent := filepath.Dir(cur)
 		if parent == cur {
-			return p
+			return p, true
 		}
 		rest = append(rest, filepath.Base(cur))
 		cur = parent
