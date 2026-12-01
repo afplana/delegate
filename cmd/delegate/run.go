@@ -76,6 +76,7 @@ type runFlags struct {
 	inPlace             bool
 	timeout             time.Duration
 	verify              stringList
+	events              bool
 }
 
 // stringList is a flag that can be passed more than once.
@@ -100,6 +101,7 @@ func runTask(ctx context.Context, args []string, stdout, stderr io.Writer, cfg c
 	fs.BoolVar(&f.inPlace, "in-place", false, "work in --repo itself instead of a new worktree (refused on main/master)")
 	fs.DurationVar(&f.timeout, "timeout", 0, "stop the worker after this long (default: the profile's)")
 	fs.Var(&f.verify, "verify", "shell command to run in the workdir after the worker, e.g. \"go test ./...\" (repeatable; same timeout as the worker)")
+	fs.BoolVar(&f.events, "events", false, "print progress as JSON lines on stderr while the worker runs")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -128,7 +130,7 @@ func runTask(ctx context.Context, args []string, stdout, stderr io.Writer, cfg c
 }
 
 // execute does one run. Failures of delegate itself become status "error".
-func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Writer) result {
+func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Writer) (final result) {
 	start := time.Now()
 	res := result{
 		RunID:        newRunID(start),
@@ -212,7 +214,17 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 	if err := writeLogs(logDir, map[string]string{"prompt.md": prompt}); err != nil {
 		return fail(err)
 	}
-	out, err := runner.Run(ctx, profile, runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}, Policy: cfg.Permissions})
+	task := runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}, Policy: cfg.Permissions}
+	if f.events {
+		ew := newEventWriter(stderr)
+		ew.Emit(acp.Event{Event: acp.EventStarted, RunID: res.RunID})
+		task.OnEvent = ew.Emit
+		defer func() {
+			ew.Emit(acp.Event{Event: acp.EventFinished, Status: final.Status})
+			ew.Close()
+		}()
+	}
+	out, err := runner.Run(ctx, profile, task)
 	if err != nil {
 		// Keep whatever the worker produced: a failed run is when the logs matter.
 		res.Denied = out.Denied

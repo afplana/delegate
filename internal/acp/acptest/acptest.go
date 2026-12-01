@@ -17,6 +17,9 @@ const ScriptEnv = "DELEGATE_FAKE_ACP_SCRIPT"
 
 // Script says what the fake agent does when it gets a prompt.
 type Script struct {
+	// Updates are raw session/update "update" objects, sent in order before
+	// the reply chunks.
+	Updates []json.RawMessage
 	// Chunks are sent as agent_message_chunk updates, in order.
 	Chunks []string
 	// StopReason defaults to "end_turn".
@@ -209,6 +212,14 @@ func (a *agent) prompt(id json.RawMessage) error {
 	}
 	if s.PromptError != nil {
 		return a.send(map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": s.PromptError.Code, "message": s.PromptError.Message}})
+	}
+	for _, u := range s.Updates {
+		if err := a.send(map[string]any{
+			"jsonrpc": "2.0", "method": "session/update",
+			"params": map[string]any{"sessionId": "s1", "update": u},
+		}); err != nil {
+			return err
+		}
 	}
 	if a.mode != "" {
 		if err := a.chunk("mode=" + a.mode + "\n"); err != nil {

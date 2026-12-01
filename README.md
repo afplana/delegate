@@ -96,7 +96,7 @@ It does **one round only**. There is no automatic fix loop; you pick the option.
 ## Use it directly
 
 ```bash
-delegate run --task plan.md --repo . [--profile cursor|claude-sonnet|claude-haiku] [--timeout 30m] [--in-place] [--verify "go test ./..." ...]
+delegate run --task plan.md --repo . [--profile cursor|claude-sonnet|claude-haiku] [--timeout 30m] [--in-place] [--verify "go test ./..." ...] [--events]
 ```
 
 The plan must have non-empty `# Goal`, `# Steps` and `# Acceptance criteria`
@@ -230,6 +230,15 @@ code and the last 30 lines of combined output (full output in
 `verify-<n>.log`). Every command runs even if an earlier one fails. `status`
 stays the worker's: a red check does not change it or delegate's exit code, so
 read `verify` yourself. Without `--verify` the field is left out.
+
+`--events` prints one JSON line per milestone on stderr while the worker runs
+(`started`, `tool_call`, `plan`, `permission_denied`, `compaction`, `finished`),
+so you can tell a slow run from a stuck one. stdout is unchanged. Exec profiles
+print only `started` and `finished`. Example line:
+
+```json
+{"event":"tool_call","tool":"Read","kind":"read","file":"main.go","elapsed_s":12}
+```
 
 ### Accepting the work
 

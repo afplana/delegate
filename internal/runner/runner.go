@@ -65,6 +65,8 @@ type Task struct {
 	Env []string
 	// Policy answers an ACP worker's permission requests.
 	Policy acp.Policy
+	// OnEvent gets ACP progress events; the exec path ignores it.
+	OnEvent func(acp.Event)
 }
 
 // Result is what happened when the task ran.
@@ -154,6 +156,7 @@ func runACP(ctx context.Context, profile Profile, task Task) (Result, error) {
 		Transcript: &transcript,
 		Mode:       profile.ACPMode,
 		Policy:     task.Policy,
+		OnEvent:    task.OnEvent,
 	})
 	res := Result{Output: out.Text, Stderr: out.Stderr, StopReason: out.StopReason, Transcript: transcript.String(), Denied: out.Denied}
 	if u := out.Usage; u != nil {

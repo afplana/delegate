@@ -27,7 +27,7 @@ Plan with Opus and code with Sonnet, plan with Opus and code with Cursor — sam
 ## CLI surface
 
 ```
-delegate run --task plan.md [--profile claude-sonnet] [--repo .] [--in-place] [--timeout 30m] [--verify <cmd>]...   # v1
+delegate run --task plan.md [--profile claude-sonnet] [--repo .] [--in-place] [--timeout 30m] [--verify <cmd>]... [--events]   # v1
 delegate review <run-id> accepted|needs-fixes|failed [note...]                            # writes runs/<id>/review.json
 delegate stats                                                                            # per-profile runs, statuses, accept rate, median tokens, cost, tokens/cost per accepted run
 delegate clean [--days 7] [--logs] [--yes]                                                # preview by default; never --force / -D
@@ -271,6 +271,51 @@ could not run something.
 the workdir after the worker, in order, all of them even after a failure, with
 the worker's timeout. `timed_out` is omitted when false. It never changes
 `status`, which stays the worker's outcome. Full output: `verify-<n>.log`.
+
+### Events (card 31)
+
+With `run --events`, delegate prints one compact JSON line per milestone on
+stderr while the worker runs, so a planner can tell a slow run from a stuck one.
+The result line on stdout does not change, and without `--events` nothing new
+is printed. Every line has `event` and `elapsed_s` (whole seconds since the run
+started):
+
+| `event` | Extra fields |
+|---|---|
+| `started` | `run_id`; printed right before the worker starts (earlier failures print none) |
+| `tool_call` | `tool`, `kind`, `file` (relative to the workdir when inside it, else as given; left out for e.g. Bash) |
+| `plan` | `steps` (entries), `done` (completed); skipped when both equal the last `plan` line |
+| `permission_denied` | `kind` (the request's tool kind, e.g. `execute`), `reason`; no tool name, no input (an execute title is the command) |
+| `compaction` | none |
+| `finished` | `status` of the result; printed on every return after `started`, including `error` |
+
+One `tool_call` line per tool call: it is printed once the call has an input or
+a location, or when it completes without one. Command text, message text and
+tool output never appear. Exec profiles print only `started` and `finished`.
+
+Events go through a buffered channel (256) to one writer goroutine, so a slow
+or stuck stderr never stalls the worker. When the buffer is full an event is
+dropped and counted; at the end delegate prints `{"event":"dropped","count":N}`.
+
+Protocol facts (`claude-agent-acp` 0.108.0, 2026-12-01):
+
+- Tool-call shapes were checked in a real run on 2026-12-01. The tool name is
+  `name`, else `_meta.claudeCode.toolName`, else empty: never `title`, which for
+  an execute call is the command. `content` is an array
+  (`[{"type":"content","content":{"type":"text","text":...}}]`), so the tracker
+  reads the raw update and does not depend on the typed decode of the text and
+  cost fields.
+- From a real run: a tool call starts as `tool_call` with `name`, `title`, `kind`,
+  `status: pending`, empty `rawInput`, `content` and `locations`; the input arrives in a
+  `tool_call_update` (`rawInput`, `locations`, a better `title`); later updates
+  carry `status` `completed`/`failed` and `rawOutput`. A call can get several
+  updates.
+- From the adapter source, not seen in a run: a client without plan operations
+  gets `{"sessionUpdate":"plan","entries":[{content,priority,status}]}`
+  (`dist/plans.js:27`); a client without the `session.compaction` capability
+  gets compaction as a `tool_call` titled `Compact conversation`, kind `think`,
+  then updates for the same id (`dist/tool-calls/reporters/compaction.js`).
+  Delegate matches that title. UNVERIFIED against a live run.
 
 ## Stats
 

@@ -150,3 +150,25 @@ func runDelegateStderr(t *testing.T, profiles map[string]runner.Profile) string 
 	runCommands(t.Context(), []string{"run", "--task", task, "--repo", repo, "--profile", "fake"}, &stdout, &stderr, withProfiles(profiles))
 	return stderr.String()
 }
+
+func TestRun_EventsToolCallLineHasKindForRealContentArrays(t *testing.T) {
+	profiles := acpWorker(t, acptest.Script{
+		Updates: []json.RawMessage{
+			json.RawMessage(`{"sessionUpdate":"tool_call","toolCallId":"t1","name":"Read","title":"Read File","kind":"read","status":"pending","rawInput":{},"content":[],"locations":[]}`),
+			json.RawMessage(`{"sessionUpdate":"tool_call_update","toolCallId":"t1","rawInput":{"file_path":"a.txt"},"title":"Read a.txt","content":[{"type":"content","content":{"type":"text","text":"x"}}],"locations":[{"path":"a.txt","line":1}]}`),
+		},
+		Chunks: []string{"<delegate-summary>\nDone\n</delegate-summary>\n"},
+	})
+
+	_, stderr := runWithStreams(t, profiles, "--events")
+
+	var calls []map[string]any
+	for _, ev := range eventLines(t, stderr) {
+		if ev["event"] == "tool_call" {
+			calls = append(calls, ev)
+		}
+	}
+	require.Len(t, calls, 1, stderr)
+	assert.Equal(t, "Read", calls[0]["tool"])
+	assert.Equal(t, "read", calls[0]["kind"])
+}

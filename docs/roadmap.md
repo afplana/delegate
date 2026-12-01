@@ -56,7 +56,7 @@ Every card ends the same way: `make check` green, then a commit.
 | ACP worker transport (one protocol instead of per-CLI flags) | ✅ card 29 (Done 2026-12-01) |
 | One permission policy, answered by delegate for every worker | ✅ card 30 (Done 2026-12-01) |
 | `doctor` checks that each ACP profile's agent is logged in | ✅ card 30b (Done 2026-12-01) |
-| `--events`: compact progress stream while the worker runs | ⬜ card 31 |
+| `--events`: compact progress stream while the worker runs | ✅ card 31 (Done 2026-12-01) |
 | `delegate resume`: answer a `needs_input` run in the same worktree | ⬜ card 32 |
 | `delegate mcp`: delegate as an MCP server, long runs as MCP Tasks | ⬜ card 33 |
 | Best-of-N: parallel runs, each verified, ranked | ⬜ card 34 |
@@ -571,7 +571,10 @@ nothing or its command is missing.
 `doctor` checks that each ACP profile's agent is logged in, via `auth/status_update`
 after `session/new`, no prompt sent.
 
-### 31 ⬜ `--events`: progress while the worker runs (about 1 hour, after 29)
+### 31 ✅ `--events`: progress while the worker runs (about 1 hour, after 29)
+
+**Done 2026-12-01.** `run --events` prints `started`, `tool_call`, `plan`, `permission_denied`,
+`compaction` and `finished` as JSON lines on stderr through a non-blocking buffered writer; stdout is unchanged.
 
 delegate is silent until the worker ends, so a planner can't tell a slow run
 from a stuck one without reading logs. With `--events`, delegate prints one
