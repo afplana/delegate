@@ -74,9 +74,10 @@ func (p Plan) Missing() []string {
 }
 
 // Files returns the entries of the optional "Files" section: the paths the
-// worker may change. List markers and backticks are stripped, so "- `cmd/**`"
-// reads as "cmd/**", and a leading "./" is dropped to match files_changed.
-// No section means nil: no scope check.
+// worker may change. A line with backticks yields every backticked path on
+// it, so "- `a.go`, `cmd/**` — why" reads as "a.go" and "cmd/**"; a line
+// without them is one path after its list marker. A leading "./" is dropped
+// to match files_changed. No section means nil: no scope check.
 func (p Plan) Files() []string {
 	body, ok := p.Section("Files")
 	if !ok {
@@ -84,16 +85,30 @@ func (p Plan) Files() []string {
 	}
 	var files []string
 	for line := range strings.Lines(body) {
-		entry := strings.TrimSpace(line)
-		entry = strings.TrimPrefix(entry, "- ")
-		entry = strings.TrimPrefix(entry, "* ")
-		entry = strings.Trim(strings.TrimSpace(entry), "`")
-		entry = strings.TrimPrefix(entry, "./")
-		if entry != "" {
-			files = append(files, entry)
+		for _, entry := range lineEntries(line) {
+			if entry = strings.TrimPrefix(strings.TrimSpace(entry), "./"); entry != "" {
+				files = append(files, entry)
+			}
 		}
 	}
 	return files
+}
+
+// lineEntries splits one Files line into its raw path entries.
+func lineEntries(line string) []string {
+	entry := strings.TrimSpace(line)
+	if !strings.Contains(entry, "`") {
+		entry = strings.TrimPrefix(entry, "- ")
+		return []string{strings.TrimPrefix(entry, "* ")}
+	}
+	// Odd-numbered pieces sit between a pair of backticks.
+	var entries []string
+	for i, piece := range strings.Split(entry, "`") {
+		if i%2 == 1 {
+			entries = append(entries, piece)
+		}
+	}
+	return entries
 }
 
 // OutOfScope returns the changed files that match none of the allowed

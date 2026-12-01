@@ -108,8 +108,9 @@ the profiles that are, e.g. `default profile "codex": command "codex" not on
 PATH; installed profiles: claude-haiku, claude-sonnet, cursor; pass --profile
 <name> or set default_profile in ~/.config/delegate/config.yaml`.
 
-An optional `# Files` section lists what the worker may change, one entry per
-line (`- ` and backticks are fine): an exact path, `dir/` or `dir/**` for a
+An optional `# Files` section lists what the worker may change: one entry per
+line, or several backticked entries on one line (`` - `a.go`, `cmd/**` ``; text
+outside the backticks is ignored). An entry is an exact path, `dir/` or `dir/**` for a
 whole directory, or a one-segment glob like `internal/*_test.go`. Changed files
 matching none of them land in `out_of_scope`. No `# Files` section, no check.
 

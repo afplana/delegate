@@ -77,6 +77,13 @@ func TestFiles_AcceptsBareBulletedAndBacktickedPaths(t *testing.T) {
 	assert.Equal(t, []string{"internal/x.go", "cmd/**", "docs/", "a.txt"}, p.Files())
 }
 
+func TestFiles_ReadsEveryBacktickedPathOnALine(t *testing.T) {
+	// The delegate skill's plan template lists several paths per bullet.
+	p := plan.Parse("# Files\n- `a.go`, `cmd/**`, `./b_test.go`\n- `docs/x.md` — the design note\n")
+
+	assert.Equal(t, []string{"a.go", "cmd/**", "b_test.go", "docs/x.md"}, p.Files(), "text outside backticks is not a path")
+}
+
 func TestFiles_NoSectionIsNil(t *testing.T) {
 	assert.Nil(t, plan.Parse(complete).Files())
 }
