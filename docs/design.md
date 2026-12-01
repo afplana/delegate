@@ -148,6 +148,12 @@ permissions:
   `.git/hooks/pre-commit`, `sub/.git/config`). With `--in-place` the workdir is the user's
   own repo, and a hook written there runs on their next commit. `gitignore.txt` and
   `.github/` are not `.git`.
+  A write through a symlink that does not resolve is denied too (reason `writes through a
+  symlink that does not resolve: <path>`): a repo can commit `notes.md -> ../../.zshenv` or
+  `hook -> .git/hooks/pre-commit` while the target does not exist yet, and a write follows
+  the link and creates the target outside the workdir or in `.git`. Any path component that
+  exists but cannot be resolved (missing target, loop, unreadable directory) is refused,
+  including a link to a missing file inside the workdir.
 - Without `acp_mode` on an ACP profile, delegate prints one line to stderr
   (`delegate: profile "<name>" has transport acp but no acp_mode: ...`) because the agent
   then decides permissions itself and this policy is not applied.

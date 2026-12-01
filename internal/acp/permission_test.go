@@ -17,6 +17,14 @@ func TestDecide(t *testing.T) {
 	require.NoError(t, os.Mkdir(workdir, 0o750))
 	link := filepath.Join(base, "link")
 	require.NoError(t, os.Symlink(workdir, link))
+	// Committed symlinks whose target does not exist yet: a write follows the
+	// link and creates the target, wherever it points.
+	require.NoError(t, os.MkdirAll(filepath.Join(workdir, ".git", "hooks"), 0o750))
+	require.NoError(t, os.Symlink("../missing.md", filepath.Join(workdir, "notes.md")))
+	require.NoError(t, os.Symlink(".git/hooks/pre-commit", filepath.Join(workdir, "hook")))
+	require.NoError(t, os.Symlink(filepath.Join(base, "missing-dir"), filepath.Join(workdir, "out")))
+	require.NoError(t, os.WriteFile(filepath.Join(base, "secret"), nil, 0o600))
+	require.NoError(t, os.Symlink(filepath.Join(base, "secret"), filepath.Join(workdir, "secret.md")))
 	policy := acp.Policy{
 		Allow: []string{"go *", "git status", "make *"},
 		Deny:  []string{"make deploy*"},
@@ -64,6 +72,10 @@ func TestDecide(t *testing.T) {
 		{name: "move git metadata", req: acp.Request{Kind: "move", Paths: []string{"a.go", ".git/config"}}, wantReason: "writes to git metadata"},
 		// macOS and Windows file systems ignore case by default: .GIT is .git.
 		{name: "edit git hook in another case", req: edit(".GIT/hooks/pre-commit"), wantReason: "writes to git metadata: .GIT/hooks/pre-commit"},
+		{name: "symlink to an existing file outside", req: edit("secret.md"), wantReason: "writes outside the workdir: secret.md"},
+		{name: "symlink to a missing file outside", req: edit("notes.md"), wantReason: "writes through a symlink that does not resolve: notes.md"},
+		{name: "symlink to a missing git hook", req: edit(filepath.Join(workdir, "hook")), wantReason: "writes through a symlink that does not resolve"},
+		{name: "file under a dangling directory symlink", req: edit("out/x.go"), wantReason: "writes through a symlink that does not resolve: out/x.go"},
 		{name: "gitignore.txt is not git metadata", req: edit("gitignore.txt"), allow: true},
 		{name: ".github is not git metadata", req: edit(".github/workflows/ci.yml"), allow: true},
 		{name: "read", req: acp.Request{Kind: "read"}, allow: true},
