@@ -150,7 +150,7 @@ Output (one line, pretty-printed here):
 | `error` | delegate itself could not run (see `error`) | 1 |
 
 Bad flags print usage to stderr and exit 2. Full output lives in `log_dir`:
-`prompt.md`, `stdout.log`, `stderr.log`, `result.json`.
+`prompt.md`, `stdout.log`, `stderr.log`, `result.json` (and `acp.jsonl` for ACP profiles).
 
 The worker runs with `DELEGATE_RUN_ID=<run-id>` in its environment, and
 `delegate run` refuses to start when that is set, so a worker can't start a
@@ -180,6 +180,27 @@ from it (for `summary` and `question`) and fills `usage` with token counts,
 plus `cost_usd` for Claude (Cursor reports none). If the output isn't valid
 JSON, e.g. the worker crashed early, the raw text is used and `usage` is left
 out. Raw output stays in `stdout.log`.
+
+**ACP workers.** A profile with `transport: acp` talks to its agent over the Agent
+Client Protocol instead of parsing stdout, and returns the same JSON (plus
+`stop_reason`; the message log is `acp.jsonl` in `log_dir`). `transport` and
+`acp_meta` (sent as `_meta` on `session/new`) are user-file-only. No built-in ACP
+profile ships yet: the adapter is not a standard install.
+
+```yaml
+# ~/.config/delegate/config.yaml
+profiles:
+  claude-acp:
+    command: claude-agent-acp
+    transport: acp
+    timeout: 30m
+    acp_meta:
+      claudeCode:
+        options:
+          model: sonnet
+          settingSources: ["project"]
+          extraArgs: {strict-mcp-config: null}
+```
 
 Every prompt starts with a short worker contract (unattended, no questions,
 stay in the worktree, no push) and the worker is told to end with a

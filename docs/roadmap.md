@@ -53,7 +53,7 @@ Every card ends the same way: `make check` green, then a commit.
 | `needs_input` status when the worker hits an ambiguity | ✅ card 26 |
 | Installed profiles named when a CLI is missing | ✅ card 27 |
 | Cost and tokens per **accepted** run in `stats` | ✅ card 28 |
-| ACP worker transport (one protocol instead of per-CLI flags) | ⬜ card 29 (spike done 2026-11-30) |
+| ACP worker transport (one protocol instead of per-CLI flags) | ✅ card 29 (Done 2026-12-01) |
 | One permission policy, answered by delegate for every worker | ⬜ card 30 |
 | `--events`: compact progress stream while the worker runs | ⬜ card 31 |
 | `delegate resume`: answer a `needs_input` run in the same worktree | ⬜ card 32 |
@@ -488,7 +488,14 @@ needs fixes costs its own tokens plus a planner review and a second run.
   Note it in `design.md` as a known gap.
 - Idioms: zero-divisor guard, `text/tabwriter`.
 
-### 29 ⬜ ACP worker transport (spike 1 hour, then about 3 hours)
+### 29 ✅ ACP worker transport (spike 1 hour, then about 3 hours)
+
+**Done 2026-12-01.** `transport: acp` and `acp_meta` (user file only), `internal/acp`
+client, `internal/acp/acptest` fake agent, `acp.jsonl` and `stop_reason` in the
+result. No built-in ACP profile ships yet (the adapter is not a standard install).
+The auth check (`doctor`, fail fast on `unauthenticated` before sending the plan)
+moves to card 30; for now a not-logged-in agent fails as status `error` with the
+`-32000` hint.
 
 Today each CLI needs its own `args`, `output` parser and permission flags
 (`claudeArgs`, `ParseClaudeJSON`, `ParseCursorJSON`). An ACP profile speaks one

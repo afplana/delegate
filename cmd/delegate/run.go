@@ -38,8 +38,9 @@ type result struct {
 	OutOfScope   []string       `json:"out_of_scope,omitempty"` // changed files the plan's # Files does not allow
 	Diffstat     string         `json:"diffstat"`
 	Summary      string         `json:"summary"`
-	Question     string         `json:"question,omitempty"` // what the worker needs answered
-	Usage        *usage         `json:"usage,omitempty"`    // absent when the CLI's output could not be parsed
+	Question     string         `json:"question,omitempty"`    // what the worker needs answered
+	StopReason   string         `json:"stop_reason,omitempty"` // ACP stop reason; absent for exec profiles
+	Usage        *usage         `json:"usage,omitempty"`       // absent when the CLI's output could not be parsed
 	Verify       []verifyResult `json:"verify,omitempty"`
 	LogDir       string         `json:"log_dir,omitempty"`
 	Error        string         `json:"error,omitempty"`
@@ -213,6 +214,11 @@ func execute(ctx context.Context, f runFlags, cfg config.Config) result {
 	if err := writeLogs(logDir, map[string]string{"stdout.log": out.Output, "stderr.log": out.Stderr}); err != nil {
 		return fail(err)
 	}
+	if out.Transcript != "" {
+		if err := writeLogs(logDir, map[string]string{"acp.jsonl": out.Transcript}); err != nil {
+			return fail(err)
+		}
+	}
 
 	changes, err := ws.Changes(ctx)
 	if err != nil {
@@ -235,8 +241,17 @@ func execute(ctx context.Context, f runFlags, cfg config.Config) result {
 	}
 
 	res.ExitCode = out.ExitCode
+	res.StopReason = out.StopReason
 	reply := out.Output
-	if profile.Parse != nil {
+	if out.Usage != nil {
+		res.Usage = &usage{
+			InputTokens:      out.Usage.InputTokens,
+			OutputTokens:     out.Usage.OutputTokens,
+			CacheReadTokens:  out.Usage.CacheReadTokens,
+			CacheWriteTokens: out.Usage.CacheWriteTokens,
+			CostUSD:          out.Usage.CostUSD,
+		}
+	} else if profile.Parse != nil {
 		// A parse failure is not delegate's failure: a worker that crashed
 		// early prints plain text, which is still the best reply there is.
 		if text, u, err := profile.Parse(out.Output); err == nil {
@@ -265,6 +280,8 @@ func status(out runner.Result, asked bool) string {
 	case out.TimedOut:
 		return "timeout"
 	case out.ExitCode != 0:
+		return "failed"
+	case out.StopReason != "" && out.StopReason != "end_turn":
 		return "failed"
 	case asked:
 		return "needs_input"

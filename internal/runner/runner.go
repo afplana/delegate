@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/afplana/delegate/internal/acp"
 )
 
 // waitDelay is how long Run waits for output pipes after the worker is killed.
@@ -23,6 +25,14 @@ const (
 	// PromptStdin writes the prompt to the worker's stdin. No argv size limit
 	// applies, and the prompt does not show up in `ps`.
 	PromptStdin = "stdin"
+)
+
+// Transport values: how delegate talks to the worker.
+const (
+	// TransportExec runs the CLI once and parses its stdout. It is the zero value.
+	TransportExec = ""
+	// TransportACP speaks the Agent Client Protocol over the agent's stdio.
+	TransportACP = "acp"
 )
 
 // Profile describes how to invoke one agent CLI.
@@ -38,6 +48,10 @@ type Profile struct {
 	// Parse reads the reply and usage out of stdout. Nil means stdout is
 	// the plain-text reply and usage is unknown.
 	Parse ParseFunc
+	// Transport is TransportExec or TransportACP.
+	Transport string
+	// ACPMeta is sent as _meta in the ACP session/new request.
+	ACPMeta map[string]any
 }
 
 // Task is the work handed to the worker.
@@ -58,6 +72,12 @@ type Result struct {
 	Stderr string
 	// TimedOut is true when the command was stopped by Profile.Timeout.
 	TimedOut bool
+	// StopReason is the ACP stop reason; empty for exec profiles.
+	StopReason string
+	// Usage is set by transports that report it themselves (ACP).
+	Usage *Usage
+	// Transcript is the ACP message log, one JSON line per message.
+	Transcript string
 }
 
 // Run executes task with profile and reports the result.
@@ -66,6 +86,10 @@ func Run(ctx context.Context, profile Profile, task Task) (Result, error) {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, profile.Timeout)
 		defer cancel()
+	}
+
+	if profile.Transport == TransportACP {
+		return runACP(ctx, profile, task)
 	}
 
 	args := make([]string, 0, len(profile.Args))
@@ -109,4 +133,37 @@ func Run(ctx context.Context, profile Profile, task Task) (Result, error) {
 	}
 
 	return Result{ExitCode: 0, Output: output, Stderr: errOutput}, nil
+}
+
+// runACP runs the worker over ACP. ctx already carries the profile timeout.
+func runACP(ctx context.Context, profile Profile, task Task) (Result, error) {
+	var transcript bytes.Buffer
+	out, err := acp.Run(ctx, acp.Options{
+		Command:    profile.Command,
+		Args:       profile.Args,
+		Dir:        task.Dir,
+		Env:        task.Env,
+		Prompt:     task.Prompt,
+		Meta:       profile.ACPMeta,
+		Transcript: &transcript,
+	})
+	res := Result{Output: out.Text, Stderr: out.Stderr, StopReason: out.StopReason, Transcript: transcript.String()}
+	if u := out.Usage; u != nil {
+		res.Usage = &Usage{
+			InputTokens:      u.InputTokens,
+			OutputTokens:     u.OutputTokens,
+			CacheReadTokens:  u.CacheReadTokens,
+			CacheWriteTokens: u.CacheWriteTokens,
+			CostUSD:          u.CostUSD,
+		}
+	}
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			res.ExitCode = -1
+			res.TimedOut = true
+			return res, nil
+		}
+		return Result{}, fmt.Errorf("run %s over acp: %w", profile.Command, err)
+	}
+	return res, nil
 }

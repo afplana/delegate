@@ -39,6 +39,9 @@ var outputs = map[string]runner.ParseFunc{
 // promptVias maps a profile's `prompt_via` key to runner.Profile.PromptVia.
 var promptVias = map[string]string{"arg": runner.PromptArg, "stdin": runner.PromptStdin}
 
+// transports maps a profile's `transport` key to runner.Profile.Transport.
+var transports = map[string]string{"exec": runner.TransportExec, "acp": runner.TransportACP}
+
 // fileConfig is the YAML shape. Pointers tell "not set" from "set to zero",
 // so a file can override one field of a profile and keep the rest.
 type fileConfig struct {
@@ -52,6 +55,9 @@ type fileProfile struct {
 	Timeout   *string   `yaml:"timeout"`
 	Output    *string   `yaml:"output"`
 	PromptVia *string   `yaml:"prompt_via"`
+	Transport *string   `yaml:"transport"`
+	// ACPMeta is sent as _meta in the ACP session/new request.
+	ACPMeta *map[string]any `yaml:"acp_meta"`
 }
 
 // WithUserFile merges the user's own config file over c. The user's file is
@@ -109,7 +115,7 @@ func mergeProfile(profiles map[string]runner.Profile, name string, fp fileProfil
 		if !exists {
 			return runner.Profile{}, errors.New(": a repo file cannot add profiles")
 		}
-		for key, set := range map[string]bool{"command": fp.Command != nil, "args": fp.Args != nil, "output": fp.Output != nil, "prompt_via": fp.PromptVia != nil} {
+		for key, set := range map[string]bool{"command": fp.Command != nil, "args": fp.Args != nil, "output": fp.Output != nil, "prompt_via": fp.PromptVia != nil, "transport": fp.Transport != nil, "acp_meta": fp.ACPMeta != nil} {
 			if set {
 				return runner.Profile{}, fmt.Errorf(".%s: not allowed in a repo file (only default_profile and timeout)", key)
 			}
@@ -128,6 +134,19 @@ func mergeProfile(profiles map[string]runner.Profile, name string, fp fileProfil
 	if fp.Args != nil {
 		profile.Args = *fp.Args
 	}
+	if fp.Transport != nil {
+		transport, ok := transports[*fp.Transport]
+		if !ok {
+			return runner.Profile{}, fmt.Errorf(".transport: unknown %q (want exec, acp)", *fp.Transport)
+		}
+		profile.Transport = transport
+	}
+	if fp.ACPMeta != nil {
+		if profile.Transport != runner.TransportACP {
+			return runner.Profile{}, errors.New(".acp_meta: only valid with transport: acp")
+		}
+		profile.ACPMeta = *fp.ACPMeta
+	}
 	if fp.PromptVia != nil {
 		via, ok := promptVias[*fp.PromptVia]
 		if !ok {
@@ -136,11 +155,22 @@ func mergeProfile(profiles map[string]runner.Profile, name string, fp fileProfil
 		profile.PromptVia = via
 	}
 	hasPlaceholder := slices.ContainsFunc(profile.Args, func(a string) bool { return strings.Contains(a, "{prompt}") })
-	switch {
-	case profile.PromptVia == runner.PromptStdin && hasPlaceholder:
-		return runner.Profile{}, errors.New(".args: {prompt} is not replaced when prompt_via is stdin (remove it, or set prompt_via: arg)")
-	case profile.PromptVia == runner.PromptArg && !hasPlaceholder:
-		return runner.Profile{}, errors.New(".args: must contain {prompt}, or the task never reaches the worker")
+	if profile.Transport == runner.TransportACP {
+		switch {
+		case fp.PromptVia != nil:
+			return runner.Profile{}, errors.New(".prompt_via: not valid with transport: acp (the prompt travels in the protocol)")
+		case fp.Output != nil:
+			return runner.Profile{}, errors.New(".output: not valid with transport: acp (the reply travels in the protocol)")
+		case hasPlaceholder:
+			return runner.Profile{}, errors.New(".args: {prompt} is not valid with transport: acp (the prompt travels in the protocol)")
+		}
+	} else {
+		switch {
+		case profile.PromptVia == runner.PromptStdin && hasPlaceholder:
+			return runner.Profile{}, errors.New(".args: {prompt} is not replaced when prompt_via is stdin (remove it, or set prompt_via: arg)")
+		case profile.PromptVia == runner.PromptArg && !hasPlaceholder:
+			return runner.Profile{}, errors.New(".args: must contain {prompt}, or the task never reaches the worker")
+		}
 	}
 	if fp.Timeout != nil {
 		timeout, err := time.ParseDuration(*fp.Timeout)

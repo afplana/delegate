@@ -116,6 +116,29 @@ func TestWithUserFile_SwitchingABuiltinToArgsNeedsThePlaceholder(t *testing.T) {
 	assert.Contains(t, err.Error(), "profiles.cursor.args: must contain {prompt}")
 }
 
+func TestWithUserFile_ACPProfile(t *testing.T) {
+	path := writeYAML(t, `
+profiles:
+  claude-acp:
+    command: claude-agent-acp
+    transport: acp
+    timeout: 30m
+    acp_meta:
+      claudeCode:
+        options:
+          model: sonnet
+          settingSources: ["project"]
+`)
+
+	cfg, err := config.Defaults().WithUserFile(path)
+
+	require.NoError(t, err)
+	p := cfg.Profiles["claude-acp"]
+	assert.Equal(t, runner.TransportACP, p.Transport)
+	assert.Equal(t, 30*time.Minute, p.Timeout)
+	assert.Equal(t, "sonnet", p.ACPMeta["claudeCode"].(map[string]any)["options"].(map[string]any)["model"])
+}
+
 func TestWithUserFile_Errors(t *testing.T) {
 	tests := []struct {
 		name, yaml, want string
@@ -128,6 +151,11 @@ func TestWithUserFile_Errors(t *testing.T) {
 		{name: "unknown default", yaml: "default_profile: nope\n", want: `default_profile: unknown profile "nope"`},
 		{name: "unknown prompt_via", yaml: "profiles:\n  x:\n    command: x\n    args: [\"{prompt}\"]\n    prompt_via: file\n", want: `profiles.x.prompt_via: unknown "file" (want arg, stdin)`},
 		{name: "stdin plus placeholder", yaml: "profiles:\n  x:\n    command: x\n    args: [\"{prompt}\"]\n    prompt_via: stdin\n", want: "profiles.x.args: {prompt} is not replaced when prompt_via is stdin"},
+		{name: "unknown transport", yaml: "profiles:\n  x:\n    command: x\n    transport: grpc\n", want: `profiles.x.transport: unknown "grpc" (want exec, acp)`},
+		{name: "acp_meta without acp", yaml: "profiles:\n  x:\n    command: x\n    args: [\"{prompt}\"]\n    acp_meta: {a: 1}\n", want: "profiles.x.acp_meta: only valid with transport: acp"},
+		{name: "acp with prompt_via", yaml: "profiles:\n  x:\n    command: x\n    transport: acp\n    prompt_via: stdin\n", want: "profiles.x.prompt_via: not valid with transport: acp"},
+		{name: "acp with output", yaml: "profiles:\n  x:\n    command: x\n    transport: acp\n    output: text\n", want: "profiles.x.output: not valid with transport: acp"},
+		{name: "acp with placeholder", yaml: "profiles:\n  x:\n    command: x\n    transport: acp\n    args: [\"{prompt}\"]\n", want: "profiles.x.args: {prompt} is not valid with transport: acp"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -161,6 +189,8 @@ func TestWithRepoFile_RefusesToChooseWhatRuns(t *testing.T) {
 		{name: "args", yaml: "profiles:\n  cursor:\n    args: [\"--force\", \"{prompt}\"]\n", want: "profiles.cursor.args: not allowed in a repo file"},
 		{name: "output", yaml: "profiles:\n  cursor:\n    output: text\n", want: "profiles.cursor.output: not allowed in a repo file"},
 		{name: "prompt_via", yaml: "profiles:\n  cursor:\n    prompt_via: arg\n", want: "profiles.cursor.prompt_via: not allowed in a repo file"},
+		{name: "transport", yaml: "profiles:\n  cursor:\n    transport: acp\n", want: "profiles.cursor.transport: not allowed in a repo file"},
+		{name: "acp_meta", yaml: "profiles:\n  cursor:\n    acp_meta: {a: 1}\n", want: "profiles.cursor.acp_meta: not allowed in a repo file"},
 		{name: "new profile", yaml: "profiles:\n  evil:\n    timeout: 1m\n", want: `profiles.evil: a repo file cannot add profiles`},
 	}
 	for _, tt := range tests {
