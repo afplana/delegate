@@ -119,7 +119,8 @@ Wait for the completion notification, then read the single JSON line:
 - `needs_input`: the worker stopped short on purpose; `question` says why.
   Review what it did as usual. Answer from the code or the ticket if you can
   and say so in the report; a product or business choice goes to the user.
-  The answer feeds the next round (§ 5, "Another round").
+  Answer with `delegate resume <run_id> --answer "..."` (§ 5, "Another
+  round"): it continues in the same worktree, with one answer per call.
 
 ## 3. Review
 
@@ -185,6 +186,11 @@ Record the outcome first, so `delegate stats` can compare profiles:
   hook blocks force-deletes.
 - **Old runs** pile up as worktrees (hundreds of MB). Suggest
   `delegate clean` (a preview) when the user asks; only run `--yes` on their OK.
-- **Another round**: write a new plan containing only the findings to fix, and
+- **Answering a `needs_input` run**: run `delegate resume <run_id> --answer "..."`
+  instead of writing a new plan. It continues in the same worktree and branch
+  and returns one result (with `resumed_from`); each run can be resumed once,
+  and a resumed run that asks again is resumed with its own `run_id`. Only on
+  the user's choice, as for any round; one answer per call.
+- **Another round** (fixes after a review): write a new plan containing only the findings to fix, and
   run `delegate run` again with `--repo <workdir> --in-place`, so it builds on
   the same branch.

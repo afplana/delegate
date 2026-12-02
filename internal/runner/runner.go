@@ -67,6 +67,9 @@ type Task struct {
 	Policy acp.Policy
 	// OnEvent gets ACP progress events; the exec path ignores it.
 	OnEvent func(acp.Event)
+	// ResumeSessionID continues that ACP session instead of starting one;
+	// the exec path ignores it.
+	ResumeSessionID string
 }
 
 // Result is what happened when the task ran.
@@ -86,6 +89,8 @@ type Result struct {
 	Transcript string
 	// Denied lists the permission requests the policy refused (ACP only).
 	Denied []acp.Denial
+	// SessionID is the ACP session the prompt ran in; empty for exec profiles.
+	SessionID string
 }
 
 // Run executes task with profile and reports the result.
@@ -147,18 +152,19 @@ func Run(ctx context.Context, profile Profile, task Task) (Result, error) {
 func runACP(ctx context.Context, profile Profile, task Task) (Result, error) {
 	var transcript bytes.Buffer
 	out, err := acp.Run(ctx, acp.Options{
-		Command:    profile.Command,
-		Args:       profile.Args,
-		Dir:        task.Dir,
-		Env:        task.Env,
-		Prompt:     task.Prompt,
-		Meta:       profile.ACPMeta,
-		Transcript: &transcript,
-		Mode:       profile.ACPMode,
-		Policy:     task.Policy,
-		OnEvent:    task.OnEvent,
+		Command:         profile.Command,
+		Args:            profile.Args,
+		Dir:             task.Dir,
+		Env:             task.Env,
+		Prompt:          task.Prompt,
+		Meta:            profile.ACPMeta,
+		Transcript:      &transcript,
+		Mode:            profile.ACPMode,
+		Policy:          task.Policy,
+		OnEvent:         task.OnEvent,
+		ResumeSessionID: task.ResumeSessionID,
 	})
-	res := Result{Output: out.Text, Stderr: out.Stderr, StopReason: out.StopReason, Transcript: transcript.String(), Denied: out.Denied}
+	res := Result{Output: out.Text, Stderr: out.Stderr, StopReason: out.StopReason, Transcript: transcript.String(), Denied: out.Denied, SessionID: out.SessionID}
 	if u := out.Usage; u != nil {
 		res.Usage = &Usage{
 			InputTokens:      u.InputTokens,

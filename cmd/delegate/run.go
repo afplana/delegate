@@ -24,28 +24,30 @@ import (
 // result is the JSON contract printed on stdout. Keep it small: the caller is
 // usually a model paying for every token. Full output lives in LogDir.
 type result struct {
-	RunID        string         `json:"run_id"`
-	Profile      string         `json:"profile"`
-	Repo         string         `json:"repo"`       // absolute path of --repo
-	StartedAt    string         `json:"started_at"` // RFC 3339, UTC
-	Status       string         `json:"status"`     // ok | needs_input | failed | timeout | error
-	ExitCode     int            `json:"exit_code"`
-	DurationMS   int64          `json:"duration_ms"`
-	Workdir      string         `json:"workdir,omitempty"`
-	Branch       string         `json:"branch,omitempty"`
-	Base         string         `json:"base,omitempty"`
-	Dirty        bool           `json:"dirty,omitempty"` // repo had uncommitted or untracked files at start
-	FilesChanged []string       `json:"files_changed"`
-	OutOfScope   []string       `json:"out_of_scope,omitempty"` // changed files the plan's # Files does not allow
-	Diffstat     string         `json:"diffstat"`
-	Summary      string         `json:"summary"`
-	Question     string         `json:"question,omitempty"`    // what the worker needs answered
-	StopReason   string         `json:"stop_reason,omitempty"` // ACP stop reason; absent for exec profiles
-	Usage        *usage         `json:"usage,omitempty"`       // absent when the CLI's output could not be parsed
-	Denied       []acp.Denial   `json:"denied,omitempty"`      // ACP permission requests the policy refused
-	Verify       []verifyResult `json:"verify,omitempty"`
-	LogDir       string         `json:"log_dir,omitempty"`
-	Error        string         `json:"error,omitempty"`
+	RunID          string         `json:"run_id"`
+	Profile        string         `json:"profile"`
+	Repo           string         `json:"repo"`       // absolute path of --repo
+	StartedAt      string         `json:"started_at"` // RFC 3339, UTC
+	Status         string         `json:"status"`     // ok | needs_input | failed | timeout | error
+	ExitCode       int            `json:"exit_code"`
+	DurationMS     int64          `json:"duration_ms"`
+	Workdir        string         `json:"workdir,omitempty"`
+	Branch         string         `json:"branch,omitempty"`
+	Base           string         `json:"base,omitempty"`
+	Dirty          bool           `json:"dirty,omitempty"` // repo had uncommitted or untracked files at start
+	FilesChanged   []string       `json:"files_changed"`
+	OutOfScope     []string       `json:"out_of_scope,omitempty"` // changed files the plan's # Files does not allow
+	Diffstat       string         `json:"diffstat"`
+	Summary        string         `json:"summary"`
+	ResumedFrom    string         `json:"resumed_from,omitempty"`    // run this one continued after a question
+	ResumedSession bool           `json:"resumed_session,omitempty"` // the agent session was resumed (false: a new session got the full prompt)
+	Question       string         `json:"question,omitempty"`        // what the worker needs answered
+	StopReason     string         `json:"stop_reason,omitempty"`     // ACP stop reason; absent for exec profiles
+	Usage          *usage         `json:"usage,omitempty"`           // absent when the CLI's output could not be parsed
+	Denied         []acp.Denial   `json:"denied,omitempty"`          // ACP permission requests the policy refused
+	Verify         []verifyResult `json:"verify,omitempty"`
+	LogDir         string         `json:"log_dir,omitempty"`
+	Error          string         `json:"error,omitempty"`
 }
 
 // usage is what the worker consumed. CostUSD is absent for CLIs that do not
@@ -65,6 +67,17 @@ type verifyResult struct {
 	Exit     int    `json:"exit"`
 	TimedOut bool   `json:"timed_out,omitempty"`
 	Tail     string `json:"tail"`
+}
+
+// Files in a run's log dir that `resume` reads.
+const (
+	sessionFileName = "session.json"
+	planFileName    = "plan.md"
+)
+
+// sessionFile is session.json: the ACP session a run's prompt ran in.
+type sessionFile struct {
+	SessionID string `json:"session_id"`
 }
 
 // runIDEnv marks a worker's environment with its run id, so a delegate
@@ -111,7 +124,12 @@ func runTask(ctx context.Context, args []string, stdout, stderr io.Writer, cfg c
 		return 2
 	}
 
-	res := execute(ctx, f, cfg, stderr)
+	return emit(execute(ctx, f, cfg, stderr), stdout, stderr)
+}
+
+// emit prints res as the one JSON result line, saves it as result.json in the
+// log dir and returns the exit code.
+func emit(res result, stdout, stderr io.Writer) int {
 	line, err := json.Marshal(res)
 	if err != nil {
 		fmt.Fprintf(stderr, "delegate: encode result: %v\n", err)
@@ -119,7 +137,7 @@ func runTask(ctx context.Context, args []string, stdout, stderr io.Writer, cfg c
 	}
 	fmt.Fprintln(stdout, string(line))
 	if res.LogDir != "" {
-		if err := os.WriteFile(filepath.Join(res.LogDir, "result.json"), line, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(res.LogDir, "result.json"), line, 0o600); err != nil { //nolint:gosec // G703: LogDir is built by delegate from a generated run id
 			fmt.Fprintf(stderr, "delegate: save result: %v\n", err)
 		}
 	}
@@ -210,12 +228,57 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 	}
 	res.Workdir, res.Branch, res.Base, res.Dirty = ws.Dir, ws.Branch, ws.Base, ws.Dirty
 
-	prompt := runner.WorkerContract + string(planText) + runner.SummaryInstruction
-	if err := writeLogs(logDir, map[string]string{"prompt.md": prompt}); err != nil {
+	return work(ctx, execution{
+		res:      res,
+		start:    start,
+		profile:  profile,
+		ws:       ws,
+		planText: string(planText),
+		parsed:   parsed,
+		prompt:   runner.WorkerContract + string(planText) + runner.SummaryInstruction,
+		verify:   f.verify,
+		events:   f.events,
+		policy:   cfg.Permissions,
+	}, stderr)
+}
+
+// execution is everything `run` and `resume` share once the workspace exists:
+// who runs, where, with what prompt and which checks afterwards.
+type execution struct {
+	res      result // run id, profile, repo, workspace and log dir are filled in
+	start    time.Time
+	profile  runner.Profile
+	ws       workspace.Workspace
+	planText string
+	parsed   plan.Plan
+	prompt   string
+	verify   []string
+	events   bool
+	policy   acp.Policy
+	// resumeSessionID, when set, makes the first attempt continue that ACP
+	// session with prompt. If the agent cannot resume it, work starts again
+	// in a new session with fallbackPrompt.
+	resumeSessionID string
+	fallbackPrompt  string
+}
+
+// work runs the worker, saves the logs, collects the changes, runs the
+// checks and builds the result.
+func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
+	res, start, logDir, ws, profile, parsed := ex.res, ex.start, ex.res.LogDir, ex.ws, ex.profile, ex.parsed
+	fail := func(err error) result {
+		res.Status = "error"
+		res.Error = err.Error()
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
+	}
+
+	prompt := ex.prompt
+	if err := writeLogs(logDir, map[string]string{"prompt.md": prompt, "plan.md": ex.planText}); err != nil {
 		return fail(err)
 	}
-	task := runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}, Policy: cfg.Permissions}
-	if f.events {
+	task := runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}, Policy: ex.policy, ResumeSessionID: ex.resumeSessionID}
+	if ex.events {
 		ew := newEventWriter(stderr)
 		ew.Emit(acp.Event{Event: acp.EventStarted, RunID: res.RunID})
 		task.OnEvent = ew.Emit
@@ -225,6 +288,31 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 		}()
 	}
 	out, err := runner.Run(ctx, profile, task)
+	if task.ResumeSessionID != "" {
+		res.ResumedSession = true
+		if errors.Is(err, acp.ErrResumeFailed) {
+			// No prompt was sent, so a new session with the full plan loses nothing.
+			fmt.Fprintf(stderr, "delegate: could not resume the agent session (%s); starting a new session with the full plan\n",
+				resumeReason(err))
+			failed := map[string]string{"acp-resume-failed.jsonl": out.Transcript}
+			if err := writeLogs(logDir, failed); err != nil {
+				return fail(err)
+			}
+			res.ResumedSession = false
+			task.ResumeSessionID, task.Prompt = "", ex.fallbackPrompt
+			if err := writeLogs(logDir, map[string]string{"prompt.md": task.Prompt}); err != nil {
+				return fail(err)
+			}
+			out, err = runner.Run(ctx, profile, task)
+		}
+	}
+	if out.SessionID != "" {
+		if data, jerr := json.Marshal(sessionFile{SessionID: out.SessionID}); jerr == nil {
+			if err := writeLogs(logDir, map[string]string{sessionFileName: string(data)}); err != nil {
+				return fail(err)
+			}
+		}
+	}
 	if err != nil {
 		// Keep whatever the worker produced: a failed run is when the logs matter.
 		res.Denied = out.Denied
@@ -244,7 +332,7 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 	res.Diffstat = changes.Diffstat
 	res.OutOfScope = plan.OutOfScope(res.FilesChanged, parsed.Files())
 
-	checks := runner.Verify(ctx, ws.Dir, f.verify, profile.Timeout)
+	checks := runner.Verify(ctx, ws.Dir, ex.verify, profile.Timeout)
 	logs := make(map[string]string, len(checks))
 	for i, c := range checks {
 		res.Verify = append(res.Verify, verifyResult{Cmd: c.Cmd, Exit: c.Exit, TimedOut: c.TimedOut, Tail: c.Tail})
@@ -303,6 +391,18 @@ func status(out runner.Result, asked bool) string {
 	default:
 		return "ok"
 	}
+}
+
+// resumeReason is the part of a resume error after its acp.ErrResumeFailed
+// prefix. The runner wraps the error as "run <command> over acp: ", and that
+// wrap repeats the prefix, so the last occurrence is the real reason.
+func resumeReason(err error) string {
+	msg := err.Error()
+	marker := acp.ErrResumeFailed.Error() + ": "
+	if i := strings.LastIndex(msg, marker); i >= 0 {
+		return msg[i+len(marker):]
+	}
+	return msg
 }
 
 // newRunID is sortable by time and unique enough for one user's runs.

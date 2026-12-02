@@ -58,6 +58,10 @@ type Script struct {
 	AuthState string
 	// AuthLabel adds one active account with this label (and a fake email).
 	AuthLabel string
+	// Resume says how the agent can continue an earlier session: "resume"
+	// advertises sessionCapabilities.resume, "load" advertises loadSession,
+	// empty advertises neither.
+	Resume string
 }
 
 // PermissionAsk is one session/request_permission the fake agent sends.
@@ -107,7 +111,9 @@ func Serve(r io.Reader, w io.Writer, s Script) error {
 		}
 		switch m.Method {
 		case "initialize":
-			err = a.result(m.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": map[string]any{}})
+			err = a.result(m.ID, map[string]any{"protocolVersion": 1, "agentCapabilities": a.capabilities()})
+		case "session/resume", "session/load":
+			err = a.resume(m)
 		case "session/new":
 			if err = a.authStatus(); err != nil {
 				return err
@@ -347,6 +353,48 @@ func (a *agent) request(call map[string]any) (string, error) {
 		_ = json.Unmarshal(m.Result, &res)
 		return res.Outcome.OptionID, nil
 	}
+}
+
+func (a *agent) capabilities() map[string]any {
+	caps := map[string]any{}
+	switch a.s.Resume {
+	case "resume":
+		caps["sessionCapabilities"] = map[string]any{"resume": map[string]any{}, "close": map[string]any{}}
+	case "load":
+		caps["loadSession"] = true
+	}
+	return caps
+}
+
+// resume answers session/resume and session/load. Only session s1 exists.
+// session/load replays the history before its response, like the real agent.
+func (a *agent) resume(m message) error {
+	var p struct {
+		SessionID string `json:"sessionId"`
+		Cwd       string `json:"cwd"`
+	}
+	_ = json.Unmarshal(m.Params, &p)
+	if p.SessionID != "s1" {
+		return a.send(map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{
+			"code": -32002, "message": "Resource not found", "data": map[string]any{"sessionId": p.SessionID},
+		}})
+	}
+	a.cwd = p.Cwd
+	if m.Method == "session/load" {
+		for _, kind := range []string{"user_message_chunk", "agent_message_chunk"} {
+			if err := a.update(map[string]any{
+				"sessionUpdate": kind,
+				"content":       map[string]any{"type": "text", "text": "<delegate-question>replayed</delegate-question>"},
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	res := map[string]any{"sessionId": "s1"}
+	if a.s.ExpectMode != "" {
+		res["modes"] = map[string]any{"currentModeId": "auto", "availableModes": []any{map[string]any{"id": "auto"}, map[string]any{"id": a.s.ExpectMode}}}
+	}
+	return a.result(m.ID, res)
 }
 
 // MainIfFake turns the current process into the fake agent when ScriptEnv is

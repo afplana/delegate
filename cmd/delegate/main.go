@@ -33,12 +33,14 @@ func main() {
 // and the config is passed in so tests can use a fake worker.
 func runCommands(ctx context.Context, args []string, stdout, stderr io.Writer, cfg config.Config) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: delegate <run|review|stats|clean|profiles|doctor|skill|version>")
+		fmt.Fprintln(stderr, "usage: delegate <run|resume|review|stats|clean|profiles|doctor|skill|version>")
 		return 2
 	}
 	switch args[0] {
 	case "run":
 		return runTask(ctx, args[1:], stdout, stderr, cfg)
+	case "resume":
+		return runResume(ctx, args[1:], stdout, stderr, cfg)
 	case "review":
 		return runReview(args[1:], stdout, stderr)
 	case "stats":

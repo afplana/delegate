@@ -376,3 +376,98 @@ func TestLogin_AgentFailureIsAnError(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "delegate-no-such-binary")
 }
+
+// sentMethods lists the client's requests in order.
+func sentMethods(t *testing.T, b *bytes.Buffer) []string {
+	t.Helper()
+	var methods []string
+	for _, l := range readTranscript(t, b) {
+		if l.Dir != "out" {
+			continue
+		}
+		var m struct {
+			Method string `json:"method"`
+		}
+		require.NoError(t, json.Unmarshal(l.Msg, &m))
+		methods = append(methods, m.Method)
+	}
+	return methods
+}
+
+func TestRun_ResumesWithSessionResume(t *testing.T) {
+	opts := fakeOptions(t, acptest.Script{Resume: "resume", Chunks: []string{"continued"}})
+	opts.ResumeSessionID = "s1"
+	var transcript bytes.Buffer
+	opts.Transcript = &transcript
+
+	out, err := acp.Run(t.Context(), opts)
+
+	require.NoError(t, err)
+	assert.Equal(t, "continued", out.Text)
+	assert.Equal(t, "s1", out.SessionID)
+	methods := sentMethods(t, &transcript)
+	assert.Contains(t, methods, "session/resume")
+	assert.NotContains(t, methods, "session/new")
+	assert.NotContains(t, methods, "session/load")
+}
+
+func TestRun_NewSessionReportsItsID(t *testing.T) {
+	out, err := acp.Run(t.Context(), fakeOptions(t, acptest.Script{Chunks: []string{"x"}}))
+
+	require.NoError(t, err)
+	assert.Equal(t, "s1", out.SessionID)
+}
+
+func TestRun_ResumeFallsBackToSessionLoadAndDropsTheReplay(t *testing.T) {
+	opts := fakeOptions(t, acptest.Script{Resume: "load", Chunks: []string{"continued"}})
+	opts.ResumeSessionID = "s1"
+	var transcript bytes.Buffer
+	opts.Transcript = &transcript
+	var mu sync.Mutex
+	var events []acp.Event
+	opts.OnEvent = func(ev acp.Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, ev)
+	}
+
+	out, err := acp.Run(t.Context(), opts)
+
+	require.NoError(t, err)
+	assert.Equal(t, "continued", out.Text, "the replayed history is not output")
+	assert.Equal(t, "s1", out.SessionID)
+	assert.Contains(t, sentMethods(t, &transcript), "session/load")
+	assert.Contains(t, transcript.String(), "replayed", "the replay is still in the transcript")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Empty(t, events, "no event comes from the replay")
+}
+
+func TestRun_ResumeWithoutCapabilityFailsBeforePrompting(t *testing.T) {
+	opts := fakeOptions(t, acptest.Script{Chunks: []string{"x"}})
+	opts.ResumeSessionID = "s1"
+	var transcript bytes.Buffer
+	opts.Transcript = &transcript
+
+	_, err := acp.Run(t.Context(), opts)
+
+	require.ErrorIs(t, err, acp.ErrResumeFailed)
+	assert.NotContains(t, sentMethods(t, &transcript), "session/prompt")
+}
+
+func TestRun_ResumeOfUnknownSessionFailsBeforePrompting(t *testing.T) {
+	for _, mode := range []string{"resume", "load"} {
+		t.Run(mode, func(t *testing.T) {
+			opts := fakeOptions(t, acptest.Script{Resume: mode, Chunks: []string{"x"}})
+			opts.ResumeSessionID = "nope"
+			var transcript bytes.Buffer
+			opts.Transcript = &transcript
+
+			_, err := acp.Run(t.Context(), opts)
+
+			require.ErrorIs(t, err, acp.ErrResumeFailed)
+			assert.Contains(t, err.Error(), "-32002")
+			assert.NotContains(t, sentMethods(t, &transcript), "session/prompt")
+		})
+	}
+}

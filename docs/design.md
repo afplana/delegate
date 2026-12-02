@@ -28,6 +28,7 @@ Plan with Opus and code with Sonnet, plan with Opus and code with Cursor — sam
 
 ```
 delegate run --task plan.md [--profile claude-sonnet] [--repo .] [--in-place] [--timeout 30m] [--verify <cmd>]... [--events]   # v1
+delegate resume <run-id> --answer "..." [--verify <cmd>]... [--timeout 30m] [--events]    # card 32: answer a needs_input run in the same worktree
 delegate review <run-id> accepted|needs-fixes|failed [note...]                            # writes runs/<id>/review.json
 delegate stats                                                                            # per-profile runs, statuses, accept rate, median tokens, cost, tokens/cost per accepted run
 delegate clean [--days 7] [--logs] [--yes]                                                # preview by default; never --force / -D
@@ -316,6 +317,87 @@ Protocol facts (`claude-agent-acp` 0.108.0, 2026-12-01):
   gets compaction as a `tool_call` titled `Compact conversation`, kind `think`,
   then updates for the same id (`dist/tool-calls/reporters/compaction.js`).
   Delegate matches that title. UNVERIFIED against a live run.
+
+## Resume (card 32)
+
+`delegate resume <run-id> --answer "..."` continues a `needs_input` run in the
+same worktree and branch and prints one result line, with the same contract as
+`run` plus `"resumed_from": "<run-id>"` and `"resumed_session"` (true when the
+agent session was resumed; omitted when a new session or process got the full
+prompt). One answer per call; delegate never answers on its own.
+
+**Saved state.** Every run saves `plan.md` (the plan as given) in its log dir;
+an ACP run also saves `session.json` (`{"session_id": "..."}`), the session its
+prompt ran in. A run without `plan.md` predates resume and is refused.
+
+**Flow.** The run id is the first argument; a missing id or empty `--answer`
+prints usage and exits 2. Refusals print one result line with status `error`
+and exit 1: nested inside a worker; no such run (ids are checked like
+`review`'s, so no path-like ids); the run's status is not `needs_input`; no
+`plan.md`; a run that resumed this id and did not error already exists (a
+child that asks again is named: resume it instead; any other status, such as
+`ok`, is named with its status and the advice to start a new run); the workdir
+is gone or no longer on the saved branch. A child that ended in `error` does
+not block: its question is still open, so resuming this id again is allowed. The profile is always the original one (there is no `--profile`, and
+delegate never switches); the repo's `.delegate.yaml` applies as in `run`.
+The new run gets its own run id and log dir but uses the saved workdir, branch
+and the ORIGINAL base, so `files_changed` and `diffstat` cover the whole chain.
+`--verify` commands default to the original result's; passing `--verify`
+replaces them.
+
+**Prompts.**
+
+- ACP profile with `session.json`: the agent session is resumed and only the
+  answer is sent: `The planner answers your question:\n<answer>\n\nContinue the
+  task in this worktree.\n` plus the summary instruction.
+- Exec profile, ACP without `session.json`, or the fallback: a full prompt, the
+  worker contract + plan + `# Earlier question` + `# Planner's answer` + "Your
+  earlier work is already in this worktree; continue from it." + summary
+  instruction. No session memory, but no lost work.
+- The new run writes its own `prompt.md`, `plan.md` and `session.json`, so a
+  run that asks again can be resumed again.
+
+**Fallback.** `session/resume` is preferred; if the agent only advertises
+`loadSession`, `session/load` is used and every `session/update` that arrives
+before its response is dropped (it is the replayed history: no text, no events;
+the transcript still logs it). If the agent supports neither, or the request
+fails or returns no `sessionId`, `acp.Run` returns an error matching
+`acp.ErrResumeFailed` before any prompt is sent. delegate then prints
+`delegate: could not resume the agent session (...); starting a new session with
+the full plan` on stderr and runs again with the full prompt in a new session
+(`resumed_session` omitted). The failed attempt's transcript is kept as
+`acp-resume-failed.jsonl`.
+
+**Chain counting.** `stats` counts a chain of resumed runs once: the chain's
+status and profile are those of its last run (the one nobody resumed), the
+verdict is the last run's, falling back to the latest reviewed run in the
+chain, and tokens and cost are summed over the chain. A parent belongs to one
+child only: its greatest-id child that did not error (or its greatest-id child
+when all errored), so an errored resume followed by a retry counts the parent
+once, and an errored child is a run on its own with its own usage. A run whose
+predecessor's logs were cleaned counts as the start of its chain.
+
+**Protocol facts** (`claude-agent-acp` 0.108.0, from a real run on 2026-12-02):
+
+- `initialize` returns `agentCapabilities.loadSession: true` and
+  `agentCapabilities.sessionCapabilities` with a `resume` key (also close,
+  delete, fork, list, ...).
+- In a NEW agent process, `session/resume`
+  `{"sessionId":"<id>","cwd":"<dir>","mcpServers":[]}` returns `sessionId`,
+  `modes`, `configOptions` with no history replay, and the next `session/prompt`
+  remembered the earlier turn.
+- `session/load` (same params) first REPLAYS the whole history as
+  `user_message_chunk` and `agent_message_chunk` updates (including the earlier
+  `<delegate-question>` text) before its response; then the prompt works and
+  remembers.
+- An unknown session id makes `session/resume` fail with JSON-RPC error
+  `{"code":-32002,"message":"Resource not found","data":{"sessionId":"..."}}`.
+
+The fake agent (`acptest`) follows these facts: `Script.Resume` is `"resume"`
+(advertises `sessionCapabilities.resume`), `"load"` (advertises `loadSession`)
+or empty (neither); `session/resume` and `session/load` accept only session `s1`
+and answer -32002 otherwise, and `session/load` replays a `<delegate-question>`
+first.
 
 ## Stats
 

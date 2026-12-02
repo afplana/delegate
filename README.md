@@ -204,6 +204,9 @@ profiles:
           extraArgs: {strict-mcp-config: null}
 ```
 
+Install the adapter with `npm install -g @agentclientprotocol/claude-agent-acp`;
+`delegate doctor` checks that it is on `PATH` and logged in.
+
 `acp_mode: default` makes the Claude adapter ask before shell commands and file writes
 (its default mode, `auto`, never asks). delegate answers every request from the
 `permissions` policy in your user config (a repo file cannot set it): shell commands must
@@ -256,6 +259,7 @@ git worktree remove <workdir> && git branch -d <branch>
 | Command | What it does |
 |---|---|
 | `delegate run` | run one task with one profile (above) |
+| `delegate resume <run-id> --answer "..." [--verify cmd]... [--timeout d] [--events]` | answer a `needs_input` run: continues in the same worktree and branch, in the same agent session when the ACP agent can resume it (else a new session gets the full plan, question and answer). Prints one result line with `resumed_from`; `stats` counts the chain once. Example: `delegate resume 20261202-114802-69e0 --answer "use blue"` |
 | `delegate review <run-id> accepted\|needs-fixes\|failed [note]` | record how the review of a run went (`runs/<id>/review.json`; a later verdict replaces it) |
 | `delegate stats` | one row per profile: runs per status, accepted/reviewed, median tokens, total cost, tokens and cost per accepted run; lists run dirs it could not read |
 | `delegate clean [--days 7] [--logs] [--yes]` | preview, then (with `--yes`) remove worktrees and merged `delegate/*` branches of runs older than N days; never forces, so worktrees with changes and unmerged branches are kept. `--logs` also removes old run logs (which `stats` reads) |
