@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -80,6 +81,24 @@ func Prepare(ctx context.Context, opts Options) (Workspace, error) {
 		return Workspace{}, err
 	}
 	return Workspace{Dir: dir, Branch: branch, Base: base, Dirty: dirty}, nil
+}
+
+// Existing returns the workspace of an earlier run so work can continue in
+// it. Base stays the original one, so Changes covers the whole chain. It
+// fails when dir is gone or no longer has branch checked out.
+func Existing(ctx context.Context, dir, branch, base string) (Workspace, error) {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return Workspace{}, fmt.Errorf("workdir %s is gone: start a new run instead", dir)
+	}
+	current, err := git(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return Workspace{}, err
+	}
+	if current != branch {
+		return Workspace{}, fmt.Errorf("workdir %s is on branch %q, not %q: check %q out again or start a new run", dir, current, branch, branch)
+	}
+	return Workspace{Dir: dir, Branch: branch, Base: base}, nil
 }
 
 // Changes lists files that differ from Base, committed or not, including new

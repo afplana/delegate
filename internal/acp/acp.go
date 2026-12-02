@@ -40,6 +40,10 @@ type Options struct {
 	// Env holds extra "KEY=value" variables, added to the parent environment.
 	Env    []string
 	Prompt string
+	// ResumeSessionID, when set, continues that agent session instead of
+	// creating one (session/resume, else session/load). A failure to resume
+	// matches ErrResumeFailed and happens before any prompt is sent.
+	ResumeSessionID string
 	// Meta is sent as _meta in session/new when non-empty.
 	Meta map[string]any
 	// Transcript receives every message in both directions, one JSON line each.
@@ -75,7 +79,13 @@ type Outcome struct {
 	Stderr     string
 	// Denied lists every permission request the policy refused.
 	Denied []Denial
+	// SessionID is the session the prompt ran in; empty when none was made.
+	SessionID string
 }
+
+// ErrResumeFailed marks a session that could not be resumed. No prompt was
+// sent, so the caller can start again with a new session.
+var ErrResumeFailed = errors.New("could not resume the agent session")
 
 // rpcError is a JSON-RPC error object.
 type rpcError struct {
@@ -119,6 +129,9 @@ type client struct {
 	opts    Options
 	auth    LoginStatus
 	events  *tracker // nil when opts.OnEvent is nil
+	// replaying is true while session/load runs: the agent replays the
+	// history as session/update notifications, which are not new output.
+	replaying bool
 
 	done chan struct{} // closed when the reader goroutine ends
 }
@@ -260,23 +273,28 @@ type sessionInfo struct {
 	} `json:"modes"`
 }
 
-// start plays initialize and session/new and returns the new session.
+// start plays initialize and then session/new, or the resume of
+// opts.ResumeSessionID, and returns the session.
 func (c *client) start(ctx context.Context, opts Options) (sessionInfo, error) {
-	if _, err := c.call(ctx, "initialize", map[string]any{
+	initResult, err := c.call(ctx, "initialize", map[string]any{
 		"protocolVersion": 1,
 		"clientCapabilities": map[string]any{
 			"fs":       map[string]any{"readTextFile": false, "writeTextFile": false},
 			"terminal": false,
 		},
-	}); err != nil {
+	})
+	if err != nil {
 		return sessionInfo{}, err
 	}
 
-	newParams := map[string]any{"cwd": opts.Dir, "mcpServers": []any{}}
+	params := map[string]any{"cwd": opts.Dir, "mcpServers": []any{}}
 	if len(opts.Meta) > 0 {
-		newParams["_meta"] = opts.Meta
+		params["_meta"] = opts.Meta
 	}
-	raw, err := c.call(ctx, "session/new", newParams)
+	if opts.ResumeSessionID != "" {
+		return c.resume(ctx, opts.ResumeSessionID, initResult, params)
+	}
+	raw, err := c.call(ctx, "session/new", params)
 	if err != nil {
 		return sessionInfo{}, err
 	}
@@ -287,12 +305,65 @@ func (c *client) start(ctx context.Context, opts Options) (sessionInfo, error) {
 	return session, nil
 }
 
+// resume continues an earlier session. It prefers session/resume, which does
+// not replay history, over session/load, whose replayed updates are dropped.
+// Every failure to resume matches ErrResumeFailed.
+func (c *client) resume(ctx context.Context, id string, initResult json.RawMessage, params map[string]any) (sessionInfo, error) {
+	var caps struct {
+		AgentCapabilities struct {
+			LoadSession         bool                       `json:"loadSession"`
+			SessionCapabilities map[string]json.RawMessage `json:"sessionCapabilities"`
+		} `json:"agentCapabilities"`
+	}
+	_ = json.Unmarshal(initResult, &caps)
+	_, canResume := caps.AgentCapabilities.SessionCapabilities["resume"]
+	method := "session/resume"
+	switch {
+	case canResume:
+	case caps.AgentCapabilities.LoadSession:
+		method = "session/load"
+	default:
+		return sessionInfo{}, fmt.Errorf("%w: the agent supports neither session/resume nor session/load", ErrResumeFailed)
+	}
+	params["sessionId"] = id
+
+	if method == "session/load" {
+		c.setReplaying(true)
+		defer c.setReplaying(false)
+	}
+	raw, err := c.call(ctx, method, params)
+	if err != nil {
+		if _, isRPC := errors.AsType[rpcCallError](err); isRPC {
+			return sessionInfo{}, fmt.Errorf("%w: %w", ErrResumeFailed, err)
+		}
+		return sessionInfo{}, err
+	}
+	var session sessionInfo
+	if err := json.Unmarshal(raw, &session); err != nil || session.SessionID == "" {
+		return sessionInfo{}, fmt.Errorf("%w: acp %s: no sessionId in response %s", ErrResumeFailed, method, raw)
+	}
+	return session, nil
+}
+
+func (c *client) setReplaying(v bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.replaying = v
+}
+
 // drive plays the protocol. It does not reap the process.
 func (c *client) drive(ctx context.Context, opts Options) (Outcome, error) {
 	session, err := c.start(ctx, opts)
 	if err != nil {
 		return c.partial(), err
 	}
+	out, err := c.prompt(ctx, opts, session)
+	out.SessionID = session.SessionID
+	return out, err
+}
+
+// prompt sets the mode and sends the prompt in session.
+func (c *client) prompt(ctx context.Context, opts Options, session sessionInfo) (Outcome, error) {
 	if opts.Mode != "" {
 		var ids []string
 		if session.Modes != nil {
@@ -366,8 +437,14 @@ func rpcFailure(method string, e *rpcError) error {
 	if e.Code == -32000 && strings.Contains(strings.ToLower(e.Message), "auth") {
 		msg += "; log the agent CLI in (e.g. claude auth login)"
 	}
-	return errors.New(msg)
+	return rpcCallError{msg}
 }
+
+// rpcCallError is a JSON-RPC error response, as opposed to a transport
+// failure such as the agent exiting.
+type rpcCallError struct{ msg string }
+
+func (e rpcCallError) Error() string { return e.msg }
 
 // call sends a request and waits for its response or for ctx.
 func (c *client) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
@@ -624,6 +701,12 @@ func (c *client) handleNotification(m message) {
 	}
 	if m.Method != "session/update" {
 		return // logged in the transcript, otherwise ignored
+	}
+	c.mu.Lock()
+	replaying := c.replaying
+	c.mu.Unlock()
+	if replaying {
+		return // session/load replays old history; none of it is new output
 	}
 	// The tracker reads the raw update on its own: a real tool_call carries
 	// content as an array, which the typed struct below cannot decode.

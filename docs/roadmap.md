@@ -57,7 +57,7 @@ Every card ends the same way: `make check` green, then a commit.
 | One permission policy, answered by delegate for every worker | ✅ card 30 (Done 2026-12-01) |
 | `doctor` checks that each ACP profile's agent is logged in | ✅ card 30b (Done 2026-12-01) |
 | `--events`: compact progress stream while the worker runs | ✅ card 31 (Done 2026-12-01) |
-| `delegate resume`: answer a `needs_input` run in the same worktree | ⬜ card 32 |
+| `delegate resume`: answer a `needs_input` run in the same worktree | ✅ card 32 (Done 2026-12-02) |
 | `delegate mcp`: delegate as an MCP server, long runs as MCP Tasks | ⬜ card 33 |
 | Best-of-N: parallel runs, each verified, ranked | ⬜ card 34 |
 | Escalation ladder named by the caller | ⬜ card 35 |
@@ -590,7 +590,11 @@ on stdout does not change.
 - Idioms: `json.Encoder` per line, a buffered channel between reader and
   writer.
 
-### 32 ⬜ `delegate resume <run-id> --answer "..."` (about 2 hours)
+### 32 ✅ `delegate resume <run-id> --answer "..."` (about 2 hours) (Done 2026-12-02)
+
+**Done 2026-12-02.** `delegate resume <run-id> --answer "..."` continues a `needs_input` run in the
+same worktree and branch (same agent session via `session/resume`, else `session/load`, else a new
+session with the full prompt) and prints a result with `resumed_from`; see "Resume" in `docs/design.md`.
 
 `needs_input` (card 26) ends the run, and today the planner has to start over
 in a new worktree. Resume continues the same run: same worktree, same branch,

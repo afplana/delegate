@@ -175,6 +175,58 @@ func TestProfileStats_PerAccepted(t *testing.T) {
 	}
 }
 
+func TestSummarize_ResumedChainCountsOnce(t *testing.T) {
+	runs := t.TempDir()
+	writeRun(t, runs, "r1", `{"run_id":"r1","profile":"acp","status":"needs_input","usage":{"input_tokens":10,"output_tokens":5,"cost_usd":0.5}}`)
+	writeRun(t, runs, "r2", `{"run_id":"r2","profile":"acp","status":"ok","resumed_from":"r1","usage":{"input_tokens":20,"output_tokens":7,"cost_usd":0.25}}`)
+	require.NoError(t, history.WriteReview(runs, "r2", "accepted", "", time.Now()))
+	loaded, _, err := history.Load(runs)
+	require.NoError(t, err)
+
+	got := history.Summarize(loaded)
+
+	require.Len(t, got, 1)
+	assert.Equal(t, 1, got[0].Runs)
+	assert.Equal(t, 1, got[0].OK)
+	assert.Equal(t, 0, got[0].NeedsInput, "the status is the last run's")
+	assert.Equal(t, 1, got[0].Accepted)
+	assert.Equal(t, int64(42), got[0].Tokens, "tokens are summed over the chain")
+	assert.InDelta(t, 0.75, got[0].CostUSD, 1e-9)
+}
+
+func TestSummarize_ErroredResumeDoesNotOwnTheParent(t *testing.T) {
+	runs := t.TempDir()
+	// r2 errored and r3 was the retry; the parent r1 belongs to r3 only.
+	writeRun(t, runs, "r1", `{"run_id":"r1","profile":"acp","status":"needs_input","usage":{"input_tokens":10,"output_tokens":1}}`)
+	writeRun(t, runs, "r2", `{"run_id":"r2","profile":"acp","status":"error","resumed_from":"r1","usage":{"input_tokens":5,"output_tokens":1}}`)
+	writeRun(t, runs, "r3", `{"run_id":"r3","profile":"acp","status":"ok","resumed_from":"r1","usage":{"input_tokens":7,"output_tokens":1}}`)
+	loaded, _, err := history.Load(runs)
+	require.NoError(t, err)
+
+	got := history.Summarize(loaded)
+
+	require.Len(t, got, 1)
+	assert.Equal(t, 2, got[0].Runs, "the errored resume is its own run, the retry chain is one")
+	assert.Equal(t, 1, got[0].OK)
+	assert.Equal(t, 1, got[0].Error)
+	assert.Equal(t, int64(25), got[0].Tokens, "the parent's usage is counted once")
+}
+
+func TestSummarize_ChainVerdictFallsBackToAnEarlierReview(t *testing.T) {
+	runs := t.TempDir()
+	writeRun(t, runs, "r1", `{"run_id":"r1","profile":"acp","status":"needs_input"}`)
+	writeRun(t, runs, "r2", `{"run_id":"r2","profile":"acp","status":"ok","resumed_from":"r1"}`)
+	require.NoError(t, history.WriteReview(runs, "r1", "needs-fixes", "", time.Now()))
+	loaded, _, err := history.Load(runs)
+	require.NoError(t, err)
+
+	got := history.Summarize(loaded)
+
+	require.Len(t, got, 1)
+	assert.Equal(t, 1, got[0].Reviewed)
+	assert.Equal(t, 0, got[0].Accepted)
+}
+
 func TestOlderThan_ListsRunDirsStartedBeforeTheCutoff(t *testing.T) {
 	runs := t.TempDir()
 	for _, id := range []string{"20200101-000000-aaaa", "20991231-000000-bbbb", "not-a-run-id"} {

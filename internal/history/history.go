@@ -36,8 +36,10 @@ type Run struct {
 	Profile string `json:"profile"`
 	Status  string `json:"status"`
 	Usage   *Usage `json:"usage"`
-	Verdict string `json:"-"`
-	Note    string `json:"-"`
+	// ResumedFrom is the run this one continued after a question.
+	ResumedFrom string `json:"resumed_from"`
+	Verdict     string `json:"-"`
+	Note        string `json:"-"`
 }
 
 type review struct {
@@ -46,13 +48,18 @@ type review struct {
 	ReviewedAt string `json:"reviewed_at"`
 }
 
+// ValidRunID reports whether id can name a run dir. The id names a
+// directory: anything path-like could escape the runs dir.
+func ValidRunID(id string) bool {
+	return id != "" && id == filepath.Base(id) && !strings.HasPrefix(id, ".")
+}
+
 // WriteReview records the verdict for run id, replacing any earlier one.
 func WriteReview(runsDir, id, verdict, note string, now time.Time) error {
 	if !slices.Contains(Verdicts, verdict) {
 		return fmt.Errorf("unknown verdict %q (want %s)", verdict, strings.Join(Verdicts, ", "))
 	}
-	// The id names a directory: anything path-like could escape runsDir.
-	if id == "" || id != filepath.Base(id) || strings.HasPrefix(id, ".") {
+	if !ValidRunID(id) {
 		return fmt.Errorf("no run %q", id)
 	}
 	dir := filepath.Join(runsDir, id)
@@ -114,10 +121,96 @@ type ProfileStats struct {
 	AcceptedWithUsage, AcceptedWithCost          int
 }
 
-// Summarize groups runs by profile, sorted by profile name.
+// chosenChildren maps each resumed run to the one child whose chain it belongs
+// to: its greatest-id child that did not error, or its greatest-id child when
+// all of them errored. Ids sort by start time, so greatest is latest.
+func chosenChildren(runs []Run) map[string]string {
+	children := map[string][]Run{}
+	for _, r := range runs {
+		if r.ResumedFrom != "" {
+			children[r.ResumedFrom] = append(children[r.ResumedFrom], r)
+		}
+	}
+	chosen := make(map[string]string, len(children))
+	for parent, kids := range children {
+		best := kids[0]
+		for _, k := range kids[1:] {
+			if (k.Status == "error") != (best.Status == "error") {
+				if best.Status == "error" {
+					best = k
+				}
+			} else if k.ID > best.ID {
+				best = k
+			}
+		}
+		chosen[parent] = best.ID
+	}
+	return chosen
+}
+
+// collapseChains merges each chain of resumed runs into one run: the status,
+// profile and id are those of its last run (the one nobody resumed), the
+// verdict is the latest one given anywhere in the chain, and usage is summed.
+// A child that is not its parent's chosen child (see chosenChildren) is a
+// chain of its own: it never takes the parent's usage.
+func collapseChains(runs []Run) []Run {
+	byID := make(map[string]Run, len(runs))
+	for _, r := range runs {
+		byID[r.ID] = r
+	}
+	chosen := chosenChildren(runs)
+	var out []Run
+	for _, r := range runs {
+		if _, ok := chosen[r.ID]; ok {
+			continue
+		}
+		merged := r
+		var sum *Usage
+		add := func(u *Usage) {
+			if u == nil {
+				return
+			}
+			if sum == nil {
+				sum = &Usage{}
+			}
+			sum.InputTokens += u.InputTokens
+			sum.OutputTokens += u.OutputTokens
+			if u.CostUSD != nil {
+				cost := *u.CostUSD
+				if sum.CostUSD != nil {
+					cost += *sum.CostUSD
+				}
+				sum.CostUSD = &cost
+			}
+		}
+		add(r.Usage)
+		seen := map[string]bool{r.ID: true}
+		for cur := r; cur.ResumedFrom != "" && !seen[cur.ResumedFrom]; {
+			prev, ok := byID[cur.ResumedFrom]
+			if !ok {
+				break // the earlier run's logs were cleaned up
+			}
+			if chosen[prev.ID] != cur.ID {
+				break // cur is an errored sibling's chain: not this parent's
+			}
+			seen[prev.ID] = true
+			add(prev.Usage)
+			if merged.Verdict == "" {
+				merged.Verdict, merged.Note = prev.Verdict, prev.Note
+			}
+			cur = prev
+		}
+		merged.Usage = sum
+		out = append(out, merged)
+	}
+	return out
+}
+
+// Summarize groups runs by profile, sorted by profile name. A chain of
+// resumed runs counts as one run.
 func Summarize(runs []Run) []ProfileStats {
 	byProfile := map[string][]Run{}
-	for _, r := range runs {
+	for _, r := range collapseChains(runs) {
 		byProfile[r.Profile] = append(byProfile[r.Profile], r)
 	}
 	stats := make([]ProfileStats, 0, len(byProfile))
