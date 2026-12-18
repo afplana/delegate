@@ -41,6 +41,7 @@ type result struct {
 	Summary        string         `json:"summary"`
 	ResumedFrom    string         `json:"resumed_from,omitempty"`    // run this one continued after a question
 	ResumedSession bool           `json:"resumed_session,omitempty"` // the agent session was resumed (false: a new session got the full prompt)
+	Group          string         `json:"group,omitempty"`           // the `delegate fan` group this run is a slice of
 	Kind           string         `json:"kind,omitempty"`            // "ask" for `delegate ask`; absent for runs
 	Answer         string         `json:"answer,omitempty"`          // an ask's reply
 	ContinuedFrom  string         `json:"continued_from,omitempty"`  // the ask this one follows up
@@ -95,7 +96,12 @@ type runFlags struct {
 	timeout             time.Duration
 	verify              stringList
 	events              bool
+	contract            string // text of a fan's shared contract; empty for plain runs
+	group               string // fan group name; empty for plain runs
 }
+
+// sharedContractHeader introduces a fan's contract after the slice's plan.
+const sharedContractHeader = "\n\n# Shared contract\nEvery repo in this feature builds against this contract. Do not change it; if it is wrong, ask.\n\n"
 
 // stringList is a flag that can be passed more than once.
 type stringList []string
@@ -161,6 +167,7 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 		Repo:         absPath(f.repo),
 		StartedAt:    start.UTC().Format(time.RFC3339),
 		FilesChanged: []string{},
+		Group:        f.group,
 	}
 	fail := func(err error) result {
 		res.Status = "error"
@@ -233,6 +240,10 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 	}
 	res.Workdir, res.Branch, res.Base, res.Dirty = ws.Dir, ws.Branch, ws.Base, ws.Dirty
 
+	prompt := runner.WorkerContract + string(planText) + runner.SummaryInstruction
+	if f.contract != "" {
+		prompt = runner.WorkerContract + string(planText) + sharedContractHeader + f.contract + runner.SummaryInstruction
+	}
 	return work(ctx, execution{
 		res:      res,
 		start:    start,
@@ -240,7 +251,7 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 		ws:       ws,
 		planText: string(planText),
 		parsed:   parsed,
-		prompt:   runner.WorkerContract + string(planText) + runner.SummaryInstruction,
+		prompt:   prompt,
 		verify:   f.verify,
 		events:   f.events,
 		policy:   cfg.Permissions,

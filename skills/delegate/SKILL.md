@@ -131,6 +131,17 @@ and prints one JSON line; read `answer`. If a point is wrong, push back with
 `delegate ask --continue <run_id> --message "..."`, citing the code that shows
 it. Then decide yourself: the answer is input, never a verdict.
 
+## Several repos
+
+When one feature spans repos, write the shared contract first (the API, event
+or schema every repo builds against), then one plan per repo, then a manifest
+(see the README, "Several repos") and run `delegate fan manifest.yaml`. It
+prints one group line; read `status` and each entry of `runs`, and review every
+run as usual (§ 3). Slices are independent: if repo B needs what A builds,
+accept and merge A first, then run a second fan. Answer a `needs_input` slice
+with `delegate resume <run_id> --answer "..."`. `delegate status <run_id|group>`
+prints a stored result again.
+
 ## 3. Review
 
 1. Diff against the start commit (delegate makes new files visible to diff):
