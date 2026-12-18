@@ -58,7 +58,7 @@ Every card ends the same way: `make check` green, then a commit.
 | `doctor` checks that each ACP profile's agent is logged in | ✅ card 30b (Done 2026-12-01) |
 | `--events`: compact progress stream while the worker runs | ✅ card 31 (Done 2026-12-01) |
 | `delegate resume`: answer a `needs_input` run in the same worktree | ✅ card 32 (Done 2026-12-02) |
-| `delegate ask`: multi-turn feedback from another model on a plan | ⬜ [#38](https://github.com/afplana/delegate/issues/38) |
+| `delegate ask`: multi-turn feedback from another model on a plan | ✅ [#38](https://github.com/afplana/delegate/issues/38) (Done 2026-12-18) |
 | `delegate fan`: one feature across several repos, one worker per repo | ⬜ [#39](https://github.com/afplana/delegate/issues/39) |
 | `delegate mcp`: delegate as an MCP server | ⬜ [#40](https://github.com/afplana/delegate/issues/40) (card 33) |
 | `delegate mcp`: long runs as MCP Tasks (blocked on the Go SDK) | ⬜ [#41](https://github.com/afplana/delegate/issues/41) |

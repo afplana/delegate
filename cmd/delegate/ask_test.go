@@ -1,0 +1,238 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/afplana/delegate/internal/acp"
+	"github.com/afplana/delegate/internal/acp/acptest"
+	"github.com/afplana/delegate/internal/runner"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// ask runs `delegate ask args...` and returns the exit code, the result line
+// (zero when nothing was printed) and stderr.
+func (e resumeEnv) ask(profiles map[string]runner.Profile, args ...string) (int, result, string) {
+	e.t.Helper()
+	var stdout, stderr bytes.Buffer
+	full := append([]string{"ask"}, args...)
+	code := runCommands(e.t.Context(), full, &stdout, &stderr, withProfiles(profiles))
+	var res result
+	if stdout.Len() > 0 {
+		res = decodeResult(e.t, &stdout, &stderr)
+	}
+	return code, res, stderr.String()
+}
+
+// firstAsk starts a conversation with the "fake" profile.
+func (e resumeEnv) firstAsk(profiles map[string]runner.Profile, message string) result {
+	e.t.Helper()
+	code, res, stderr := e.ask(profiles, "--repo", e.repo, "--profile", "fake", "--message", message)
+	require.Equal(e.t, 0, code, stderr)
+	require.Equal(e.t, "ok", res.Status, res.Error)
+	return res
+}
+
+func TestAsk_ACPAnswersReadOnly(t *testing.T) {
+	e := newResumeEnv(t)
+	profiles := acpWorker(t, acptest.Script{Chunks: []string{"1. Looks fine.\n"}})
+
+	code, res, stderr := e.ask(profiles, "--repo", e.repo, "--profile", "fake", "--message", "Is X a good idea?")
+
+	assert.Equal(t, 0, code, stderr)
+	assert.Equal(t, "ok", res.Status)
+	assert.Equal(t, "ask", res.Kind)
+	assert.Equal(t, "1. Looks fine.", res.Answer)
+	assert.Empty(t, res.Summary)
+	assert.Empty(t, res.Question)
+	assert.Empty(t, res.ContinuedFrom)
+	assert.Empty(t, res.FilesChanged)
+	assert.Equal(t, "Is X a good idea?", readFile(t, filepath.Join(res.LogDir, "question.md")))
+	assert.NoFileExists(t, filepath.Join(res.LogDir, "plan.md"))
+	assert.FileExists(t, filepath.Join(res.LogDir, "session.json"))
+	assert.Contains(t, readFile(t, filepath.Join(res.LogDir, "prompt.md")), "Is X a good idea?")
+	assert.NotEqual(t, e.repo, res.Workdir, "an ask never works in the user's repo")
+}
+
+func TestAsk_QuestionFile(t *testing.T) {
+	e := newResumeEnv(t)
+	profiles := acpWorker(t, acptest.Script{Chunks: []string{"fine"}})
+	file := filepath.Join(t.TempDir(), "q.md")
+	require.NoError(t, os.WriteFile(file, []byte("From a file\n"), 0o600))
+
+	code, res, stderr := e.ask(profiles, "--repo", e.repo, "--profile", "fake", "--question", file)
+
+	assert.Equal(t, 0, code, stderr)
+	assert.Equal(t, "From a file", readFile(t, filepath.Join(res.LogDir, "question.md")))
+}
+
+func TestAsk_ContinueResumesTheSameSession(t *testing.T) {
+	e := newResumeEnv(t)
+	first := e.firstAsk(acpWorker(t, acptest.Script{Chunks: []string{"first answer"}}), "first question")
+
+	profiles := acpWorker(t, acptest.Script{Resume: "resume", Chunks: []string{"second answer"}})
+	code, res, stderr := e.ask(profiles, "--continue", first.RunID, "--message", "but what about Y?")
+
+	assert.Equal(t, 0, code, stderr)
+	assert.Equal(t, "ask", res.Kind)
+	assert.Equal(t, "second answer", res.Answer)
+	assert.Equal(t, first.RunID, res.ContinuedFrom)
+	assert.True(t, res.ResumedSession)
+	assert.Equal(t, first.Workdir, res.Workdir)
+	assert.Equal(t, first.Profile, res.Profile)
+	transcript := readFile(t, filepath.Join(res.LogDir, "acp.jsonl"))
+	assert.Contains(t, transcript, "session/resume")
+	assert.NotContains(t, transcript, "session/new")
+	assert.Contains(t, transcript, "Follow-up from the planner:")
+	assert.Contains(t, transcript, "but what about Y?")
+	assert.NotContains(t, transcript, "first question", "the session already has the conversation")
+	assert.Equal(t, "but what about Y?", readFile(t, filepath.Join(res.LogDir, "question.md")))
+}
+
+func TestAsk_ContinueFallsBackToTheReplayPrompt(t *testing.T) {
+	e := newResumeEnv(t)
+	first := e.firstAsk(acpWorker(t, acptest.Script{Chunks: []string{"first answer"}}), "first question")
+	// The agent no longer knows this session: session/resume fails with -32002.
+	require.NoError(t, os.WriteFile(filepath.Join(first.LogDir, "session.json"), []byte(`{"session_id":"gone"}`), 0o600))
+
+	profiles := acpWorker(t, acptest.Script{Resume: "resume", Chunks: []string{"second answer"}})
+	code, res, stderr := e.ask(profiles, "--continue", first.RunID, "--message", "follow-up")
+
+	assert.Equal(t, 0, code, stderr)
+	assert.Equal(t, "second answer", res.Answer)
+	assert.False(t, res.ResumedSession)
+	assert.Contains(t, stderr, "could not resume the agent session")
+	prompt := readFile(t, filepath.Join(res.LogDir, "prompt.md"))
+	assert.Contains(t, prompt, "first question")
+	assert.Contains(t, prompt, "first answer")
+	assert.Contains(t, prompt, "follow-up")
+	assert.Contains(t, readFile(t, filepath.Join(res.LogDir, "acp.jsonl")), "session/new")
+}
+
+func TestAsk_ExecContinueReplaysEveryEarlierTurn(t *testing.T) {
+	e := newResumeEnv(t)
+	first := e.firstAsk(fakeWorker(`printf 'answer one'`), "question one")
+	code, second, stderr := e.ask(fakeWorker(`printf 'answer two'`), "--continue", first.RunID, "--message", "question two")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, "answer two", second.Answer)
+	assert.NoFileExists(t, filepath.Join(first.LogDir, "session.json"))
+
+	code, third, stderr := e.ask(fakeWorker(`printf 'answer three'`), "--continue", second.RunID, "--message", "question three")
+
+	assert.Equal(t, 0, code, stderr)
+	assert.Equal(t, second.RunID, third.ContinuedFrom)
+	assert.Equal(t, first.Workdir, third.Workdir)
+	prompt := readFile(t, filepath.Join(third.LogDir, "prompt.md"))
+	for _, want := range []string{"question one", "answer one", "question two", "answer two", "question three"} {
+		assert.Contains(t, prompt, want)
+	}
+	assert.Less(t, bytes.Index([]byte(prompt), []byte("question one")), bytes.Index([]byte(prompt), []byte("question two")), "oldest turn first")
+}
+
+func TestAsk_EditRequestIsDenied(t *testing.T) {
+	e := newResumeEnv(t)
+	profiles := acpWorker(t, acptest.Script{
+		Permissions: []acptest.PermissionAsk{{Kind: "edit", Path: "x.txt"}},
+		Chunks:      []string{"answer"},
+	})
+
+	code, res, stderr := e.ask(profiles, "--repo", e.repo, "--profile", "fake", "--message", "q")
+
+	assert.Equal(t, 0, code, stderr)
+	assert.Equal(t, "ok", res.Status)
+	require.Len(t, res.Denied, 1)
+	assert.Equal(t, acp.Denial{Tool: "Write x.txt", Input: "x.txt", Reason: "read-only: ask does not change files"}, res.Denied[0])
+	assert.Empty(t, res.FilesChanged)
+	assert.NoFileExists(t, filepath.Join(res.Workdir, "x.txt"))
+}
+
+func TestAsk_WarnsWhenFilesChanged(t *testing.T) {
+	e := newResumeEnv(t)
+
+	code, res, stderr := e.ask(fakeWorker(`touch oops.txt; printf 'answer'`), "--repo", e.repo, "--profile", "fake", "--message", "q")
+
+	assert.Equal(t, 0, code, stderr)
+	assert.Equal(t, []string{"oops.txt"}, res.FilesChanged)
+	assert.Contains(t, stderr, "delegate: ask changed files despite read-only: oops.txt")
+}
+
+func TestAsk_ContinueRefusals(t *testing.T) {
+	ok := fakeWorker(`printf '<delegate-summary>\nDone\n</delegate-summary>\n'`)
+
+	t.Run("a normal run", func(t *testing.T) {
+		e := newResumeEnv(t)
+		run := e.run(ok)
+
+		code, res, stderr := e.ask(ok, "--continue", run.RunID, "--message", "x")
+
+		assert.Equal(t, 1, code, stderr)
+		assert.Equal(t, "error", res.Status)
+		assert.Contains(t, res.Error, "is not a finished ask")
+	})
+	t.Run("an ask that did not finish", func(t *testing.T) {
+		e := newResumeEnv(t)
+		failed := e.firstAsk(fakeWorker(`printf 'a'`), "q")
+		require.NoError(t, os.WriteFile(filepath.Join(failed.LogDir, "result.json"),
+			[]byte(`{"run_id":"`+failed.RunID+`","kind":"ask","status":"failed"}`), 0o600))
+
+		_, res, _ := e.ask(ok, "--continue", failed.RunID, "--message", "x")
+
+		assert.Equal(t, "error", res.Status)
+		assert.Contains(t, res.Error, "is not a finished ask")
+	})
+	t.Run("unknown run", func(t *testing.T) {
+		e := newResumeEnv(t)
+
+		code, res, _ := e.ask(ok, "--continue", "20260101-000000-dead", "--message", "x")
+
+		assert.Equal(t, 1, code)
+		assert.Equal(t, "error", res.Status)
+		assert.Contains(t, res.Error, "no run")
+	})
+	t.Run("path-like id", func(t *testing.T) {
+		e := newResumeEnv(t)
+
+		_, res, _ := e.ask(ok, "--continue", "../x", "--message", "x")
+
+		assert.Contains(t, res.Error, `no run "../x"`)
+	})
+}
+
+func TestAsk_UsageErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+	}{
+		{name: "profile with continue", args: []string{"--continue", "abc", "--profile", "fake", "--message", "x"}},
+		{name: "repo with continue", args: []string{"--continue", "abc", "--repo", ".", "--message", "x"}},
+		{name: "both question and message", args: []string{"--question", "q.md", "--message", "x"}},
+		{name: "neither", args: []string{"--profile", "fake"}},
+		{name: "stray argument", args: []string{"--message", "x", "extra"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newResumeEnv(t)
+
+			code, res, stderr := e.ask(fakeWorker(`printf a`), tt.args...)
+
+			assert.Equal(t, 2, code)
+			assert.Empty(t, res.RunID, "no result line on a usage error")
+			assert.Contains(t, stderr, "usage: delegate ask")
+		})
+	}
+}
+
+func TestAsk_RefusesInsideAWorker(t *testing.T) {
+	e := newResumeEnv(t)
+	t.Setenv("DELEGATE_RUN_ID", "outer-run")
+
+	code, res, stderr := e.ask(fakeWorker(`printf a`), "--repo", e.repo, "--profile", "fake", "--message", "x")
+
+	assert.Equal(t, 1, code, stderr)
+	assert.Equal(t, "error", res.Status)
+	assert.Contains(t, res.Error, "nested delegate ask inside run outer-run")
+}
