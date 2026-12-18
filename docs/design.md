@@ -29,6 +29,8 @@ Plan with Opus and code with Sonnet, plan with Opus and code with Cursor — sam
 ```
 delegate run --task plan.md [--profile claude-sonnet] [--repo .] [--in-place] [--timeout 30m] [--verify <cmd>]... [--events]   # v1
 delegate resume <run-id> --answer "..." [--verify <cmd>]... [--timeout 30m] [--events]    # card 32: answer a needs_input run in the same worktree
+delegate ask (--question FILE|--message TEXT) [--profile p] [--repo .] [--timeout d] [--events]   # #38: read-only second opinion
+delegate ask --continue <run-id> (--question FILE|--message TEXT) [--timeout d] [--events]        # follow-up in the same conversation
 delegate review <run-id> accepted|needs-fixes|failed [note...]                            # writes runs/<id>/review.json
 delegate stats                                                                            # per-profile runs, statuses, accept rate, median tokens, cost, tokens/cost per accepted run
 delegate clean [--days 7] [--logs] [--yes]                                                # preview by default; never --force / -D
@@ -376,6 +378,43 @@ child only: its greatest-id child that did not error (or its greatest-id child
 when all errored), so an errored resume followed by a retry counts the parent
 once, and an errored child is a run on its own with its own usage. A run whose
 predecessor's logs were cleaned counts as the start of its chain.
+
+## Ask
+
+`delegate ask` (issue #38) sends a question, usually a plan or an idea, to
+another model and returns its answer in the one-line result: `"kind": "ask"`,
+`"answer"`, and `"continued_from"` on a follow-up. It reuses `work()`.
+
+- **Contract.** `runner.AskContract` makes the agent a reviewer, not a worker:
+  change nothing, read the code to check claims, challenge assumptions, name
+  edge cases and failure modes, propose simpler options, at most about 400
+  words, numbered, `path:line` for code claims. No summary block is requested;
+  the parsed reply is the answer.
+- **Policy.** `acp.Policy{Allow: acp.ReadOnlyAllow, Deny: <config deny>, ReadOnly: true}`:
+  every edit, delete and move is refused with "read-only: ask does not change
+  files"; shell commands must match `ReadOnlyAllow` (git status/diff/log/show,
+  `ls`, `cat`, `head`, `tail`, `wc`, `grep`). `find`, `git grep` and `rg` are
+  left out on purpose (`-exec`, `-delete`, and flags that run programs); searches
+  go through the agent's read/search tools. Flags that write or run programs
+  are denied (`ReadOnlyDeny`: `--output`, `--pre`, `-O`, `--open-files-in-pager`,
+  `--ext-diff`). Exec profiles cannot be policed, so if files change
+  anyway delegate prints `ask changed files despite read-only: ...` on stderr and
+  still lists them in `files_changed`.
+- **Why a worktree.** Exec profiles can write; a new worktree on a
+  `delegate/<run-id>` branch keeps the user's repo safe. An ask never runs in place.
+- **Logs.** `question.md` holds the turn's new message only (no `plan.md`);
+  `prompt.md` is what was sent; `session.json` as for runs. No plan check, no
+  `--verify`, no out-of-scope check.
+- **Continue.** `--continue <id>` needs a result with `kind: ask` and status `ok`.
+  It keeps the profile and reuses the worktree (`workspace.Existing`). The
+  `continued_from` chain is walked back to the root, reading each run's
+  `question.md` and `answer`. An ACP profile with a `session.json` resumes the
+  session and sends only the follow-up; if the agent cannot resume, `work()`'s
+  fallback starts a new session with the **replay prompt** (the contract, every
+  earlier turn oldest first, then the follow-up). Exec profiles always get the
+  replay prompt.
+- **Stats.** `history.Summarize` skips runs with `kind: ask`; they are not
+  worker runs. A later card can report them.
 
 **Protocol facts** (`claude-agent-acp` 0.108.0, from a real run on 2026-12-02):
 

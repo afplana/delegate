@@ -15,6 +15,24 @@ import (
 // whole command must match. Deny wins over Allow.
 type Policy struct {
 	Allow, Deny []string
+	// ReadOnly refuses every edit, delete and move (used by `delegate ask`).
+	ReadOnly bool
+}
+
+// ReadOnlyAllow is the shell commands an ask may run: they only read.
+// `find` is left out on purpose: -exec and -delete change state.
+// `git grep` and `rg` are left out too: their flags run programs, and the
+// agent's own read/search tools cover searching.
+var ReadOnlyAllow = []string{"git status*", "git diff*", "git log*", "git show*", "ls*", "cat *", "head *", "tail *", "wc *", "grep *"}
+
+// ReadOnlyDeny are flags of the allowed commands that write files or run
+// programs, so an ask cannot change anything through them.
+var ReadOnlyDeny = []string{
+	"*--output*",              // git diff/log --output=FILE writes a file
+	"*--pre*",                 // rg --pre=PROGRAM runs a program per file
+	"* -O*",                   // git grep -O PAGER runs a pager program
+	"*--open-files-in-pager*", // git grep --open-files-in-pager runs a pager program
+	"*--ext-diff*",            // git diff --ext-diff runs an external diff program
 }
 
 // Request is what the agent asks permission for.
@@ -40,6 +58,9 @@ func Decide(p Policy, workdir string, r Request) (allow bool, reason string) {
 	case "read", "search", "think":
 		return true, ""
 	case "edit", "delete", "move":
+		if p.ReadOnly {
+			return false, "read-only: ask does not change files"
+		}
 		if len(r.Paths) == 0 {
 			return false, "writes outside the workdir (the request names no path)"
 		}

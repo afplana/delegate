@@ -122,6 +122,15 @@ Wait for the completion notification, then read the single JSON line:
   Answer with `delegate resume <run_id> --answer "..."` (§ 5, "Another
   round"): it continues in the same worktree, with one answer per call.
 
+## Second opinion
+
+When you want a plan or an idea challenged before you commit to it, ask another
+model: `delegate ask --profile <other> --question <file>` (the profile should
+not be the model that wrote the plan). It runs read-only in its own worktree
+and prints one JSON line; read `answer`. If a point is wrong, push back with
+`delegate ask --continue <run_id> --message "..."`, citing the code that shows
+it. Then decide yourself: the answer is input, never a verdict.
+
 ## 3. Review
 
 1. Diff against the start commit (delegate makes new files visible to diff):

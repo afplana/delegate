@@ -23,6 +23,16 @@ const WorkerContract = "You are a delegate worker: an agent running unattended o
 	"Stay inside the current directory. " +
 	"Do not push, and do not start another delegate run.\n\n"
 
+// AskContract is prepended to an ask's prompt: the agent is a reviewer of
+// another agent's plan or idea, not a worker, and changes nothing.
+const AskContract = "You are reviewing another agent's plan or idea, which follows. " +
+	"Do not change any file and do not run commands that change state. " +
+	"Read the code in this directory to check the claims it makes. " +
+	"Challenge assumptions, name missing edge cases and failure modes, " +
+	"propose simpler or cheaper alternatives, and say plainly what you agree with. " +
+	"Answer in at most about 400 words, most important point first, as a numbered list. " +
+	"Cite path:line for every claim about code.\n\n"
+
 // SummaryInstruction is appended to every task prompt so the worker ends its
 // output with a block that ExtractSummary can find.
 const SummaryInstruction = "\n\nWhen you are done, end your reply with a short report for a reviewer " +

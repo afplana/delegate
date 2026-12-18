@@ -41,6 +41,9 @@ type result struct {
 	Summary        string         `json:"summary"`
 	ResumedFrom    string         `json:"resumed_from,omitempty"`    // run this one continued after a question
 	ResumedSession bool           `json:"resumed_session,omitempty"` // the agent session was resumed (false: a new session got the full prompt)
+	Kind           string         `json:"kind,omitempty"`            // "ask" for `delegate ask`; absent for runs
+	Answer         string         `json:"answer,omitempty"`          // an ask's reply
+	ContinuedFrom  string         `json:"continued_from,omitempty"`  // the ask this one follows up
 	Question       string         `json:"question,omitempty"`        // what the worker needs answered
 	StopReason     string         `json:"stop_reason,omitempty"`     // ACP stop reason; absent for exec profiles
 	Usage          *usage         `json:"usage,omitempty"`           // absent when the CLI's output could not be parsed
@@ -73,6 +76,8 @@ type verifyResult struct {
 const (
 	sessionFileName = "session.json"
 	planFileName    = "plan.md"
+	// questionFileName holds an ask's new message; `ask --continue` replays it.
+	questionFileName = "question.md"
 )
 
 // sessionFile is session.json: the ACP session a run's prompt ran in.
@@ -260,6 +265,10 @@ type execution struct {
 	// in a new session with fallbackPrompt.
 	resumeSessionID string
 	fallbackPrompt  string
+	// ask makes this a read-only question: question.md instead of plan.md, no
+	// plan scope check, no verify, and the reply goes in Answer.
+	ask      bool
+	question string // the ask's new message (question.md)
 }
 
 // work runs the worker, saves the logs, collects the changes, runs the
@@ -274,7 +283,11 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	}
 
 	prompt := ex.prompt
-	if err := writeLogs(logDir, map[string]string{"prompt.md": prompt, "plan.md": ex.planText}); err != nil {
+	logs0 := map[string]string{"prompt.md": prompt, "plan.md": ex.planText}
+	if ex.ask {
+		logs0 = map[string]string{"prompt.md": prompt, questionFileName: ex.question}
+	}
+	if err := writeLogs(logDir, logs0); err != nil {
 		return fail(err)
 	}
 	task := runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}, Policy: ex.policy, ResumeSessionID: ex.resumeSessionID}
@@ -330,9 +343,18 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 		res.FilesChanged = changes.Files
 	}
 	res.Diffstat = changes.Diffstat
-	res.OutOfScope = plan.OutOfScope(res.FilesChanged, parsed.Files())
+	if ex.ask {
+		if len(res.FilesChanged) > 0 {
+			fmt.Fprintf(stderr, "delegate: ask changed files despite read-only: %s\n", strings.Join(res.FilesChanged, ", "))
+		}
+	} else {
+		res.OutOfScope = plan.OutOfScope(res.FilesChanged, parsed.Files())
+	}
 
-	checks := runner.Verify(ctx, ws.Dir, ex.verify, profile.Timeout)
+	var checks []runner.VerifyResult
+	if !ex.ask {
+		checks = runner.Verify(ctx, ws.Dir, ex.verify, profile.Timeout)
+	}
 	logs := make(map[string]string, len(checks))
 	for i, c := range checks {
 		res.Verify = append(res.Verify, verifyResult{Cmd: c.Cmd, Exit: c.Exit, TimedOut: c.TimedOut, Tail: c.Tail})
@@ -367,6 +389,13 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 				CostUSD:          u.CostUSD,
 			}
 		}
+	}
+	if ex.ask {
+		res.Kind = "ask"
+		res.Answer = strings.TrimSpace(reply)
+		res.Status = status(out, false)
+		res.DurationMS = time.Since(start).Milliseconds()
+		return res
 	}
 	res.Summary = runner.ExtractSummary(reply)
 	question, asked := runner.ExtractQuestion(reply)

@@ -260,6 +260,7 @@ git worktree remove <workdir> && git branch -d <branch>
 |---|---|
 | `delegate run` | run one task with one profile (above) |
 | `delegate resume <run-id> --answer "..." [--verify cmd]... [--timeout d] [--events]` | answer a `needs_input` run: continues in the same worktree and branch, in the same agent session when the ACP agent can resume it (else a new session gets the full plan, question and answer). Prints one result line with `resumed_from`; `stats` counts the chain once. Example: `delegate resume 20261202-114802-69e0 --answer "use blue"` |
+| `delegate ask (--question FILE \| --message TEXT) [--profile p] [--repo dir] [--timeout d] [--events]`, `delegate ask --continue <run-id> (--question FILE \| --message TEXT)` | ask another model to challenge a plan or idea, read-only (see "Second opinion" below) |
 | `delegate review <run-id> accepted\|needs-fixes\|failed [note]` | record how the review of a run went (`runs/<id>/review.json`; a later verdict replaces it) |
 | `delegate stats` | one row per profile: runs per status, accepted/reviewed, median tokens, total cost, tokens and cost per accepted run; lists run dirs it could not read |
 | `delegate clean [--days 7] [--logs] [--yes]` | preview, then (with `--yes`) remove worktrees and merged `delegate/*` branches of runs older than N days; never forces, so worktrees with changes and unmerged branches are kept. `--logs` also removes old run logs (which `stats` reads) |
@@ -267,6 +268,22 @@ git worktree remove <workdir> && git branch -d <branch>
 | `delegate doctor` | check git, the state dir, the default profile's binary, each ACP profile's login (no prompt sent), and warn if the installed skill is stale |
 | `delegate skill install [--force]` | copy the embedded Claude Code skill into `~/.claude/skills/delegate/` |
 | `delegate version` | print the build version |
+
+### Second opinion: `delegate ask`
+
+`delegate ask --profile <p> --question plan.md` (or `--message "..."`; `--question -`
+reads stdin) sends a plan or idea to another model as a read-only reviewer and
+prints one JSON line with `"kind": "ask"` and the reviewer's reply in `answer`.
+The reviewer runs in a new worktree of `--repo` (never in place, since exec
+profiles can write), may read the code and run read-only commands, and every
+edit is denied (listed in `denied`). `stats` does not count asks.
+
+`delegate ask --continue <run-id> --message "..."` sends a follow-up in the same
+conversation, in the same worktree and profile (`--profile` and `--repo` are
+refused). An ACP profile resumes the agent session when it can; otherwise, and
+for exec profiles, the prompt replays every earlier question and answer. The
+result has `continued_from`. Only an ask with status `ok` can be continued.
+Treat the answer as input, not a verdict.
 
 ## Profiles
 

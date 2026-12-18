@@ -38,8 +38,10 @@ type Run struct {
 	Usage   *Usage `json:"usage"`
 	// ResumedFrom is the run this one continued after a question.
 	ResumedFrom string `json:"resumed_from"`
-	Verdict     string `json:"-"`
-	Note        string `json:"-"`
+	// Kind is "ask" for `delegate ask` results, empty for worker runs.
+	Kind    string `json:"kind"`
+	Verdict string `json:"-"`
+	Note    string `json:"-"`
 }
 
 type review struct {
@@ -210,7 +212,9 @@ func collapseChains(runs []Run) []Run {
 // resumed runs counts as one run.
 func Summarize(runs []Run) []ProfileStats {
 	byProfile := map[string][]Run{}
-	for _, r := range collapseChains(runs) {
+	// Asks are not worker runs; a later card can report them.
+	workers := slices.DeleteFunc(slices.Clone(runs), func(r Run) bool { return r.Kind == "ask" })
+	for _, r := range collapseChains(workers) {
 		byProfile[r.Profile] = append(byProfile[r.Profile], r)
 	}
 	stats := make([]ProfileStats, 0, len(byProfile))
