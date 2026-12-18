@@ -261,6 +261,8 @@ git worktree remove <workdir> && git branch -d <branch>
 | `delegate run` | run one task with one profile (above) |
 | `delegate resume <run-id> --answer "..." [--verify cmd]... [--timeout d] [--events]` | answer a `needs_input` run: continues in the same worktree and branch, in the same agent session when the ACP agent can resume it (else a new session gets the full plan, question and answer). Prints one result line with `resumed_from`; `stats` counts the chain once. Example: `delegate resume 20261202-114802-69e0 --answer "use blue"` |
 | `delegate ask (--question FILE \| --message TEXT) [--profile p] [--repo dir] [--timeout d] [--events]`, `delegate ask --continue <run-id> (--question FILE \| --message TEXT)` | ask another model to challenge a plan or idea, read-only (see "Second opinion" below) |
+| `delegate fan <manifest.yaml> [--parallel N] [--events]` | one feature across several repos: one run per slice, in parallel, one group result line (see "Several repos" below) |
+| `delegate status <run-id\|group>` | print the stored result of a run, or the newest group result |
 | `delegate review <run-id> accepted\|needs-fixes\|failed [note]` | record how the review of a run went (`runs/<id>/review.json`; a later verdict replaces it) |
 | `delegate stats` | one row per profile: runs per status, accepted/reviewed, median tokens, total cost, tokens and cost per accepted run; lists run dirs it could not read |
 | `delegate clean [--days 7] [--logs] [--yes]` | preview, then (with `--yes`) remove worktrees and merged `delegate/*` branches of runs older than N days; never forces, so worktrees with changes and unmerged branches are kept. `--logs` also removes old run logs (which `stats` reads) |
@@ -284,6 +286,53 @@ refused). An ACP profile resumes the agent session when it can; otherwise, and
 for exec profiles, the prompt replays every earlier question and answer. The
 result has `continued_from`. Only an ask with status `ok` can be continued.
 Treat the answer as input, not a verdict.
+
+### Several repos: `delegate fan`
+
+`delegate fan manifest.yaml [--parallel N] [--events]` runs one feature across
+repos. Each slice is a normal `delegate run` in its own repo and worktree; the
+slices run in parallel and delegate prints one group line.
+
+```yaml
+group: add-route-fees          # required, [a-z0-9-]+
+contract: contracts/fee.md     # optional: shared by every slice; relative to the manifest
+parallel: 3                    # optional, default 3, 1..8 (--parallel overrides)
+slices:
+  - repo: ../service-a         # relative to the manifest, absolute, or ~/...
+    plan: a.md                 # relative to the manifest
+    profile: claude-sonnet     # optional (default profile)
+    verify: ["make test"]      # optional
+    timeout: 45m               # optional
+  - repo: ../service-b
+    plan: b.md
+```
+
+The contract text is added to every slice's prompt (not to its `plan.md`) under
+`# Shared contract`; workers are told not to change it and to ask if it is
+wrong. Slices are **independent**: there is no ordering or dependency between
+them. If repo B needs what A builds, run two fans in order and merge A before
+the second one, because every worktree starts from its repo's `HEAD`.
+
+Before any worktree exists delegate checks every slice (plan sections, profile
+and its CLI, repo is a git repo, no repo listed twice). One bad slice stops the
+whole fan: status `error`, `error` lists every problem, `runs` is empty.
+
+```json
+{"group":"add-route-fees","status":"ok","runs":[{"run_id":"...","group":"add-route-fees","status":"ok"}],"duration_ms":91234}
+```
+
+`runs` holds the usual result of each slice, in manifest order. `status` is
+`error` if any run errored; else `ok` only if every run is `ok` and every verify
+command exited 0; else `needs_input` if any run asks a question (answer it with
+`delegate resume <run_id>`); else `failed`. Exit code 0 for `ok`, 1 otherwise.
+Review and accept each run as usual. Ctrl-C stops every running slice.
+
+### Reading a stored result: `delegate status`
+
+`delegate status <run-id|group>` prints a stored result on one line: a run's
+`result.json`, or the newest group line of that group name
+(`groups/<group>-<first run id>/group.json` in the state dir). An unknown id
+prints `no run or group "x"` and exits 1.
 
 ## Profiles
 

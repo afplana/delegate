@@ -31,6 +31,8 @@ delegate run --task plan.md [--profile claude-sonnet] [--repo .] [--in-place] [-
 delegate resume <run-id> --answer "..." [--verify <cmd>]... [--timeout 30m] [--events]    # card 32: answer a needs_input run in the same worktree
 delegate ask (--question FILE|--message TEXT) [--profile p] [--repo .] [--timeout d] [--events]   # #38: read-only second opinion
 delegate ask --continue <run-id> (--question FILE|--message TEXT) [--timeout d] [--events]        # follow-up in the same conversation
+delegate fan <manifest.yaml> [--parallel N] [--events]                                    # #39: one run per repo, in parallel, one group result
+delegate status <run-id|group>                                                            # print a stored run or group result
 delegate review <run-id> accepted|needs-fixes|failed [note...]                            # writes runs/<id>/review.json
 delegate stats                                                                            # per-profile runs, statuses, accept rate, median tokens, cost, tokens/cost per accepted run
 delegate clean [--days 7] [--logs] [--yes]                                                # preview by default; never --force / -D
@@ -437,6 +439,38 @@ The fake agent (`acptest`) follows these facts: `Script.Resume` is `"resume"`
 or empty (neither); `session/resume` and `session/load` accept only session `s1`
 and answer -32002 otherwise, and `session/load` replays a `<delegate-question>`
 first.
+
+## Fan (#39)
+
+`delegate fan manifest.yaml` runs one feature across repos: each manifest slice
+(repo, plan, optional profile, verify, timeout) goes through the same `execute`
+as `delegate run`, in its own repo and worktree, at most `parallel` (default 3,
+max 8) at a time. A shared `contract` file is appended to each slice's prompt
+under `# Shared contract` (not to `plan.md`). `execute` also stamps each result
+with `group`.
+
+Before any worktree exists the manifest is validated (group charset, no repo
+twice by resolved path, plan and contract exist, parallel 1..8) and every slice
+is checked (plan sections, profile and CLI, git repo). Any problem returns one
+group result with status `error` listing all of them, and nothing starts.
+
+Group result: `{"group","status","runs":[result...],"error","duration_ms"}`,
+saved as `groups/<group>-<first run id>/group.json`; `delegate status <group>`
+prints the newest one. Status: `error` if any run errored; `ok` only if every
+run is `ok` and every verify exit is 0; else `needs_input` if any run asks;
+else `failed`. Exit 0 for `ok`, else 1, as `emit` does.
+
+Decisions:
+
+- **Slices are independent; there is no dependency graph.** When B needs what A
+  builds, run two fans in order with a merge between them, because every
+  worktree starts from the repo's `HEAD`.
+- **Rejected: `depends_on` inside delegate.** delegate would then decide when to
+  wait and what to retry when A fails, which goes against "one task in, one
+  result out". The planner owns the ordering.
+- **A buffered-channel semaphore plus `sync.WaitGroup`, not `errgroup`**: no new
+  dependency, and a failing slice must not cancel the others.
+- **No nested fan**: a worker (`DELEGATE_RUN_ID` set) is refused, as for `run`.
 
 ## Stats
 
