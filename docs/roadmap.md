@@ -8,7 +8,7 @@ Design and contracts: [design.md](design.md). Planner-side skill:
 
 ## How to jump in
 
-1. Pick a card below (⬜ = not started).
+1. Pick an open [issue](https://github.com/afplana/delegate/issues) (open cards live there since 2026-12-18; the cards below are done).
 2. Tell Claude the card number and a pairing mode:
    - **mode 1**: you drive, Claude reviews and hints
    - **mode 2**: Claude writes one failing test, you make it pass
@@ -58,11 +58,14 @@ Every card ends the same way: `make check` green, then a commit.
 | `doctor` checks that each ACP profile's agent is logged in | ✅ card 30b (Done 2026-12-01) |
 | `--events`: compact progress stream while the worker runs | ✅ card 31 (Done 2026-12-01) |
 | `delegate resume`: answer a `needs_input` run in the same worktree | ✅ card 32 (Done 2026-12-02) |
-| `delegate mcp`: delegate as an MCP server, long runs as MCP Tasks | ⬜ card 33 |
-| Best-of-N: parallel runs, each verified, ranked | ⬜ card 34 |
-| Escalation ladder named by the caller | ⬜ card 35 |
-| `delegate a2a serve`: delegate as an A2A agent | ⬜ card 36 |
-| Remote A2A agent as a worker | ⬜ card 37 |
+| `delegate ask`: multi-turn feedback from another model on a plan | ⬜ [#38](https://github.com/afplana/delegate/issues/38) |
+| `delegate fan`: one feature across several repos, one worker per repo | ⬜ [#39](https://github.com/afplana/delegate/issues/39) |
+| `delegate mcp`: delegate as an MCP server | ⬜ [#40](https://github.com/afplana/delegate/issues/40) (card 33) |
+| `delegate mcp`: long runs as MCP Tasks (blocked on the Go SDK) | ⬜ [#41](https://github.com/afplana/delegate/issues/41) |
+| Best-of-N: parallel runs, each verified, ranked | ⬜ [#42](https://github.com/afplana/delegate/issues/42) (card 34) |
+| Escalation ladder named by the caller | ⬜ [#43](https://github.com/afplana/delegate/issues/43) (card 35) |
+| `delegate a2a serve`: delegate as an A2A agent | ⬜ [#44](https://github.com/afplana/delegate/issues/44) (card 36) |
+| Remote A2A agent as a worker | ⬜ [#45](https://github.com/afplana/delegate/issues/45) (card 37) |
 
 ## v1 slices (done)
 
@@ -462,7 +465,7 @@ adapter around the same `Result` (ports and adapters); the core (worktree,
 verify, allowlist, history) does not change.
 
 Order: measure first (28), then the worker side (29–32), then the planner side
-(33), then the cost/quality strategies once 28 has data (34–35), then A2A (36–37)
+(`ask` #38, `fan` #39, then `mcp` #40 exposing both), then the cost/quality strategies once 28 has data (34–35), then A2A (36–37)
 once there is a real remote caller. Cards are numbered in that order.
 
 ### 28 ✅ Cost and tokens per accepted run (about 30 minutes)
@@ -616,88 +619,23 @@ and the same agent session when the profile can load one.
 
 ### 33 ⬜ `delegate mcp`: delegate as an MCP server (about 4 hours)
 
-Today only Claude Code uses delegate, through the skill. As a stdio MCP server,
-any MCP client (Cursor, Claude Desktop, Codex, another agent) can hand off a
-plan.
-
-- Tools: `delegate_run` (plan, profile, verify), `delegate_resume`,
-  `delegate_status`, `delegate_review`, `delegate_stats`. Each returns the
-  same one-line result JSON.
-- Long runs: when the client sends the Tasks extension, return a task handle
-  and serve `tasks/get` / `tasks/update` (for `needs_input`) /
-  `tasks/cancel`. Otherwise `delegate_run` starts in the background and
-  returns the run id, and the client polls `delegate_status`.
-- Same guards as the CLI: plan check, recursion guard, never on
-  `main`/`master` in place. The MCP client never chooses `command` or `args`,
-  only a profile name.
-- Spike first: check the Go MCP SDK's support for the Tasks extension and
-  which clients send it (both UNVERIFIED).
-- Files: `cmd/delegate/mcp.go`, `internal/mcpserver/`, tests.
-- Seam: an in-memory MCP client from the SDK against the server, with a fake
-  `sh` worker.
-- Idioms: a long-lived process with `context`, goroutine per run, a mutex-
-  guarded run table.
+Moved to [#40](https://github.com/afplana/delegate/issues/40).
 
 ### 34 ⬜ Best-of-N (about 2 hours, after 28 has data)
 
-`--n 3` runs the same plan in three worktrees in parallel (same profile, or
-`--profile a,b,c`), runs `--verify` in each, and returns one result per run
-ranked: verify all green, then fewest `out_of_scope` files, then smallest diff.
-The planner reviews only the top one, so N cheap runs replace review rounds.
-
-- Costs N times the worker tokens; worth it only if card 28 shows a low
-  accept rate on first runs.
-- The caller sets N up front; delegate does not add runs on its own.
-- Files: `cmd/delegate/run.go`, `internal/rank/`, tests.
-- Seam: `Rank([]Result) []Result`, table-driven; an end-to-end test with
-  three fake workers.
-- Idioms: `errgroup.Group` with `SetLimit`, `slices.SortStableFunc`.
+Moved to [#42](https://github.com/afplana/delegate/issues/42).
 
 ### 35 ⬜ Escalation ladder named by the caller (about 1.5 hours, after 28)
 
-`--escalate claude-haiku,claude-sonnet`: run the first profile; if `--verify`
-fails, run the next one in a new worktree with the same plan plus the failed
-verify tail; stop at the first green run or the end of the list.
-
-- Does not break "no profile switching": the caller lists every profile
-  before the run starts, and delegate never picks one that is not listed.
-  It does stretch "one task in, one result out". Record this as a decision
-  in `design.md` before coding, with the rejected alternative (the planner
-  calls delegate again itself).
-- The result lists every attempt (`attempts: [...]`), so `stats` keeps each
-  profile's numbers honest.
-- Files: `cmd/delegate/run.go`, tests.
-- Seam: a fake profile that fails verify, then one that passes.
+Moved to [#43](https://github.com/afplana/delegate/issues/43).
 
 ### 36 ⬜ `delegate a2a serve` (about 1 day, needs a real remote caller first)
 
-Expose delegate as an A2A agent: the Agent Card lists one skill per installed
-profile; `SendMessage` with a plan starts a run; `needs_input` maps to
-`INPUT_REQUIRED`, a run to a Task, and the patch plus `result.json` to
-Artifacts.
-
-- Before starting: name the first real remote caller (another team's agent,
-  a hosted agent). Without one, skip this card (generalise on the second real
-  caller).
-- Binds to `127.0.0.1` by default. Any other address needs auth configured in
-  the user file (one of the spec's schemes, e.g. API key or mTLS). The repo
-  file can't enable serving.
-- The remote caller gets the patch as an Artifact, never push access.
-- Files: `cmd/delegate/a2a.go`, `internal/a2aserver/`, tests.
-- Seam: an HTTP test server plus a JSON-RPC client.
-- Idioms: `net/http`, `httptest`, middleware for auth.
+Moved to [#44](https://github.com/afplana/delegate/issues/44).
 
 ### 37 ⬜ Remote A2A agent as a worker (about 1 day, after 36)
 
-`transport: a2a` with a URL: delegate sends the plan as a message and turns the
-returned Artifact (a patch) into commits in its own worktree, so
-`files_changed`, `out_of_scope` and `--verify` work as for a local worker.
-
-- The Agent Card's URL comes only from the user file (same least-privilege
-  rule as `command`).
-- Verify the card's signature when one is present.
-- Files: `internal/a2aclient/`, `internal/runner` (dispatch), tests.
-- Seam: the server from card 36 as the remote agent.
+Moved to [#45](https://github.com/afplana/delegate/issues/45).
 
 ## Known limitations (v1)
 
