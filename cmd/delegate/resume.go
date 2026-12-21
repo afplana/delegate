@@ -116,8 +116,8 @@ func resume(ctx context.Context, id string, f resumeFlags, cfg config.Config, st
 		return fail(err)
 	}
 
-	logDir := filepath.Join(state, "runs", res.RunID)
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
+	logDir, err := createRunDir(filepath.Join(state, "runs"), res.RunID)
+	if err != nil {
 		return fail(fmt.Errorf("create log dir: %w", err))
 	}
 	res.LogDir = logDir
