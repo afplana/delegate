@@ -38,7 +38,7 @@ Every card ends the same way: `make check` green, then a commit.
 | YAML config merged over the built-ins | ✅ card 11 |
 | Large prompts via stdin | ✅ card 12 |
 | Clean up old worktrees and runs | ✅ card 13 |
-| Codex and Gemini profiles, verified | ⏸ card 14 (parked 2026-11-11) |
+| Codex and Gemini profiles, verified | ⏸ [#52](https://github.com/afplana/delegate/issues/52) (card 14, parked 2026-11-11) |
 | Dirty-repo warning in the result | ✅ card 15 |
 | Public release | ✅ card 16 |
 | Recursion guard: a worker cannot start its own delegate run | ✅ card 17 |
@@ -186,15 +186,7 @@ destructive, so it shows what it would remove and needs `--yes` to act.
 
 ### 14 ⏸ Codex and Gemini profiles (personal laptop only)
 
-Parked 2026-11-11: not planned for now. Card 29 may make it smaller (Codex
-has an ACP adapter, `codex-acp`), but that is UNVERIFIED until a real run.
-
-Blocked on the work laptop: only Claude and Cursor are allowed there. The
-personal laptop has Codex and Gemini but no Claude or Cursor, so this one is
-done there by hand. Read `codex --help` and `gemini --help`, write a user
-config profile for each (no code change needed since card 11), smoke-test each
-with a one-line task, and record the verified snippet in design.md. A built-in
-profile only after a real run.
+Moved to [#52](https://github.com/afplana/delegate/issues/52).
 
 ### 15 ✅ Dirty-repo warning (about 20 minutes)
 
