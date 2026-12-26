@@ -75,3 +75,18 @@ func TestStatus_Usage(t *testing.T) {
 	assert.Equal(t, 2, code)
 	assert.True(t, strings.Contains(stderr.String(), "usage: delegate status"))
 }
+
+func TestRunIDSuffix_AcceptsOldAndNewIDs(t *testing.T) {
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{"20261201-100000-dead", true},     // id from before 32-bit suffixes
+		{"20261201-100000-1a2b3c4d", true}, // new id
+		{"20261201-100000-1a2b3c", false},  // 6 hex chars
+		{"20261201-100000-1a2b3c4d5", false},
+		{"20261201-100000-XYZW", false},
+	} {
+		assert.Equal(t, tc.want, runIDSuffix.MatchString(tc.id), tc.id)
+	}
+}

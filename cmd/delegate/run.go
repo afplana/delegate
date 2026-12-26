@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,8 +224,8 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 	if err != nil {
 		return fail(err)
 	}
-	logDir := filepath.Join(state, "runs", res.RunID)
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
+	logDir, err := createRunDir(filepath.Join(state, "runs"), res.RunID)
+	if err != nil {
 		return fail(fmt.Errorf("create log dir: %w", err))
 	}
 	res.LogDir = logDir
@@ -445,11 +446,30 @@ func resumeReason(err error) string {
 	return msg
 }
 
-// newRunID is sortable by time and unique enough for one user's runs.
+// newRunID is sortable by time and unique enough for runs started in the same
+// second: the suffix is 32 random bits. Ids from before this change have 4 hex
+// chars instead of 8; they stay readable (see runIDSuffix in status.go).
 func newRunID(now time.Time) string {
-	suffix := make([]byte, 2)
+	suffix := make([]byte, 4)
 	_, _ = rand.Read(suffix) // crypto/rand.Read never returns an error
 	return now.UTC().Format("20060102-150405") + "-" + hex.EncodeToString(suffix)
+}
+
+// createRunDir makes the log dir for run id under runsDir. It fails if the dir
+// already exists: a collision means two runs share an id, and reusing the dir
+// would mix their logs. There is no retry; 32 random bits make it unlikely.
+func createRunDir(runsDir, id string) (string, error) {
+	if err := os.MkdirAll(runsDir, 0o700); err != nil {
+		return "", err
+	}
+	dir := filepath.Join(runsDir, id)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return "", fmt.Errorf("run id %s collided with an existing run; start the run again", id)
+		}
+		return "", err
+	}
+	return dir, nil
 }
 
 // absPath makes a past result traceable to its repo. If the path cannot be
