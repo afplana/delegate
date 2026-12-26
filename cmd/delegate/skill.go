@@ -12,7 +12,7 @@ import (
 
 // runSkill implements `delegate skill install [--force]`.
 func runSkill(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] != "install" {
+	if len(args) < 1 || args[0] != "install" {
 		fmt.Fprintln(stderr, "usage: delegate skill install [--force]")
 		return 2
 	}

@@ -32,7 +32,7 @@ type resumeFlags struct {
 // Flag mistakes print usage and return 2; anything else prints one result.
 func runResume(ctx context.Context, args []string, stdout, stderr io.Writer, cfg config.Config) int {
 	const usage = `usage: delegate resume <run-id> --answer "..." [--verify cmd]... [--timeout d] [--events]`
-	if len(args) == 0 || args[0] == "" || args[0][0] == '-' {
+	if len(args) < 1 || args[0] == "" || args[0][0] == '-' {
 		fmt.Fprintln(stderr, usage)
 		return 2
 	}
