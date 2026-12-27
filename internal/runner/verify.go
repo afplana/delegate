@@ -22,7 +22,8 @@ type VerifyResult struct {
 }
 
 // Verify runs each command with `sh -c` in dir, in order, and reports every
-// one of them: a red check does not stop the next. It reuses Run, so a hung
+// one of them: a red check does not stop the next, but after
+// a cancel the rest are listed as not run. It reuses Run, so a hung
 // check is killed with its whole process group, just like a worker.
 func Verify(ctx context.Context, dir string, cmds []string, timeout time.Duration) []VerifyResult {
 	if len(cmds) == 0 {
@@ -30,6 +31,11 @@ func Verify(ctx context.Context, dir string, cmds []string, timeout time.Duratio
 	}
 	results := make([]VerifyResult, 0, len(cmds))
 	for _, cmd := range cmds {
+		if ctx.Err() != nil {
+			// Keep the command: `resume` repeats this list.
+			results = append(results, VerifyResult{Cmd: cmd, Exit: -1, Tail: "not run: canceled"})
+			continue
+		}
 		// "exec 2>&1" merges stderr into stdout for the whole script, keeping
 		// the order the planner would see in a terminal.
 		profile := Profile{Name: "verify", Command: "sh", Args: []string{"-c", "exec 2>&1\n" + cmd}, Timeout: timeout}

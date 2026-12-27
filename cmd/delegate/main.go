@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"syscall"
 
 	"github.com/afplana/delegate/internal/config"
 )
@@ -17,8 +18,7 @@ import (
 var version = "dev"
 
 func main() {
-	// Ctrl-C cancels the context, which stops the worker process too.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := shutdownContext(context.Background())
 	cfg, err := config.Defaults().WithUserFile(userConfigFile())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "delegate: %v\n", err)
@@ -27,6 +27,19 @@ func main() {
 	code := runCommands(ctx, os.Args[1:], os.Stdout, os.Stderr, cfg)
 	stop()
 	os.Exit(code)
+}
+
+// shutdownContext is canceled by Ctrl-C and by the signals that ask a process to
+// quit, which stops the worker too. Workers run in their own process group with
+// their timeout enforced here, so dying without a cancel would leave them running
+// with no limit.
+func shutdownContext(parent context.Context) (context.Context, context.CancelFunc) {
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	// nohup starts delegate with SIGHUP ignored; catching it would undo that.
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	return signal.NotifyContext(parent, signals...)
 }
 
 // runCommands is the testable entry point: no os.Exit, no globals for I/O,

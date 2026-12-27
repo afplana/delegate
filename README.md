@@ -148,7 +148,7 @@ Output (one line, pretty-printed here):
 | `needs_input` | worker exited 0 but asked a question in a `<delegate-question>` block (see `question`); the parts it was unsure about are not done | 1 |
 | `failed` | worker exited non-zero (partial work is still in the worktree), or an ask got no answer (see `error`) | 1 |
 | `timeout` | worker was stopped, including its child processes | 1 |
-| `error` | delegate itself could not run (see `error`) | 1 |
+| `error` | delegate itself could not run, or the run was canceled (see `error`; a canceled run still lists its changes) | 1 |
 
 Bad flags print usage to stderr and exit 2. Full output lives in `log_dir`:
 `prompt.md`, `stdout.log`, `stderr.log`, `result.json` (and `acp.jsonl` for ACP profiles).

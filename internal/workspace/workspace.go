@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // Options says where and how to prepare a workspace.
@@ -128,6 +129,9 @@ func (w Workspace) Changes(ctx context.Context) (Changes, error) {
 // carries git's stderr, which is where git explains what went wrong.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...) //nolint:gosec // G204: fixed binary, exec passes args without a shell
+	// Its own process group, so Ctrl-C in a terminal reaches only delegate, which
+	// then still lists the changes of the canceled run.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out, err := cmd.Output()
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(exitErr.Stderr)))
