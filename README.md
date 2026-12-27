@@ -397,6 +397,8 @@ minutes by default. Custom profiles: see the config file above.
 - New worktrees start from `HEAD`: **commit first**, or uncommitted changes are invisible to the worker.
 - `--in-place` works in your checkout instead (refused on `main`/`master`).
 - No progress output while the worker runs.
+- Uncommitted edits inside a submodule are not listed in `files_changed` or the diff: looking
+  for them would run programs that the submodule's git config names. New commits in it are listed.
 - Worktrees and logs accumulate under `~/.local/state/delegate/` until you remove them.
 
 ## Develop

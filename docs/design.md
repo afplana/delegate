@@ -542,7 +542,8 @@ it. So `Changes`, `Existing` and `Diff` (`internal/workspace`):
   file. A rewritten one could show files from any folder;
 - never run `git status` inside nested repos, whose config can name programs: diffs use
   `--ignore-submodules=dirty`, and new files are listed and added by name, because
-  `git add --all` does it too. Hooks and `core.fsmonitor` are off.
+  `git add --all` does it too. Hooks and `core.fsmonitor` are off. The price: uncommitted
+  edits inside a submodule are not listed, only new commits.
 
 Clean filters from the user's own git config, such as Git LFS, still run. A worker that
 can write outside its worktree can change that config; delegate does not protect against
