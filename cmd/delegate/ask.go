@@ -75,7 +75,7 @@ func runAsk(ctx context.Context, args []string, stdout, stderr io.Writer, cfg co
 
 // ask does one ask turn. Failures of delegate itself, and every refusal,
 // become status "error".
-func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, stderr io.Writer) result {
+func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, stderr io.Writer) (out result) {
 	start := time.Now()
 	res := result{
 		RunID:         newRunID(start),
@@ -164,6 +164,17 @@ func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, st
 		if err != nil {
 			return fail(err)
 		}
+		unlock, err := lockWorkdir(ws.Dir)
+		if err != nil {
+			return fail(err)
+		}
+		defer func() {
+			// Saved before the unlock: the next --continue replays this answer.
+			if err := saveResult(out); err != nil {
+				fmt.Fprintf(stderr, "delegate: save result: %v\n", err)
+			}
+			unlock()
+		}()
 		prompt, err = replayPrompt(runs, f.continueID, message)
 		if err != nil {
 			return fail(err)

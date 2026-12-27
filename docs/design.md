@@ -36,6 +36,7 @@ delegate status <run-id|group>                                                  
 delegate review <run-id> accepted|needs-fixes|failed [note...]                            # writes runs/<id>/review.json
 delegate stats                                                                            # per-profile runs, statuses, accept rate, median tokens, cost, tokens/cost per accepted run
 delegate clean [--days 7] [--logs] [--yes]                                                # preview by default; never --force / -D
+delegate mcp --root <dir> [--root <dir>]...                                               # #40: MCP server on stdin/stdout
 delegate version                                                                          # v1
 delegate profiles                                                                         # v1: list profiles and whether their binary is on PATH
 delegate doctor                                                                           # check git, state dir, default profile's binary, each ACP profile's login (no prompt sent); WARN on a stale skill
@@ -483,6 +484,51 @@ Decisions:
 - **A buffered-channel semaphore plus `sync.WaitGroup`, not `errgroup`**: no new
   dependency, and a failing slice must not cancel the others.
 - **No nested fan**: a worker (`DELEGATE_RUN_ID` set) is refused, as for `run`.
+
+## MCP server (#40)
+
+`delegate mcp --root <dir>...` serves `run`, `status`, `cancel`, `resume` and
+`profiles` as `delegate_*` tools over stdio, with the official Go SDK
+(`github.com/modelcontextprotocol/go-sdk`). `cmd/delegate/mcp.go`.
+
+**Approaches considered.** A run takes minutes to hours; clients drop a tool call after
+about one.
+- *Runs in the server's background, polled with `delegate_status`* (chosen): works with
+  every client today. Runs end with the client.
+- *One blocking call per run*: simplest, but clients time out.
+- *Detached workers that outlive the client*: nobody would enforce their timeout or
+  collect their result.
+- *MCP Tasks*: the right shape, but the Go SDK lacks it (#41).
+
+**Lifecycle.**
+- `delegate_run` and `delegate_resume` do everything before the worker starts
+  (`prepareRun`, `prepareResume`) while the client waits, so a bad plan, repo or profile
+  is the tool's own error. The worker then runs on the server's context, not the
+  request's. A request canceled during preparation starts no worker.
+- `result.json` is saved before the run leaves the table, so `status` always finds one.
+- End of stdin, SIGTERM, SIGHUP and Ctrl-C cancel every run and wait until their results
+  are saved. SIGPIPE is caught, not ignored: children inherit an ignored signal. After a
+  SIGKILL, workers keep running and their runs have no result.
+
+**Safety.** The caller is a model that may have read hostile text, so:
+- `--root` is required. A repo is resolved through symlinks and must be inside a root, as
+  must the top of its working tree and its git directory. So a linked worktree or a
+  submodule of an outside repo is refused. Runs of other repos look like unknown ids. This
+  limits which repos can be named; it is not a sandbox for the worker.
+- No `verify`: it would hand the client a shell. `delegate_resume` also drops the
+  original run's stored commands and says so in `note`. They are kept in `verify_skipped`, and a
+  later `delegate resume` in the terminal runs them.
+- No in-place runs, `clean` or config changes. A resume of an in-place run is refused.
+- A repo inside delegate's own worktrees is refused, as is `delegate mcp` started inside a
+  worker: a worker must not start workers. It looks at `DELEGATE_RUN_ID` and at the
+  current folder, because some clients start servers without the environment. A client
+  that drops both gets past this, so don't add delegate to the MCP servers of an agent
+  you also use as a worker.
+- At most 8 runs at once, each at most 4 h, also when a profile sets no timeout.
+
+**Workdir lock.** `resume` and `ask --continue` hold a non-blocking `flock` on the
+worktree until the result is saved, so two processes never work in it at once. This
+covers the CLI too.
 
 ## Stats
 

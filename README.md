@@ -269,6 +269,7 @@ git worktree remove <workdir> && git branch -d <branch>
 | `delegate profiles` | list profiles and whether each binary is on `PATH` |
 | `delegate doctor` | check git, the state dir, the default profile's binary, each ACP profile's login (no prompt sent), and warn if the installed skill is stale |
 | `delegate skill install [--force]` | copy the embedded Claude Code skill into `~/.claude/skills/delegate/` |
+| `delegate mcp --root <dir>...` | serve delegate to an MCP client over stdin and stdout (see "From any MCP client" below) |
 | `delegate version` | print the build version |
 
 ### Second opinion: `delegate ask`
@@ -335,6 +336,46 @@ Review and accept each run as usual. Ctrl-C stops every running slice.
 `result.json`, or the newest group line of that group name
 (`groups/<group>-<first run id>/group.json` in the state dir). An unknown id
 prints `no run or group "x"` and exits 1.
+
+### From any MCP client: `delegate mcp`
+
+`delegate mcp` lets an MCP client (Codex, Cursor, Claude Desktop, ...) hand plans to
+workers. The client starts it; `--root` says which folders' repositories it may use:
+
+```bash
+codex mcp add delegate -- delegate mcp --root ~/src
+```
+
+```bash
+claude mcp add --scope user delegate -- delegate mcp --root ~/src
+```
+
+In a JSON config, use absolute paths, because desktop apps don't read your shell's `PATH`:
+
+```json
+{"mcpServers": {"delegate": {
+  "command": "/Users/me/go/bin/delegate",
+  "args": ["mcp", "--root", "/Users/me/src"],
+  "env": {"PATH": "/Users/me/.local/bin:/opt/homebrew/bin:/usr/bin:/bin"}
+}}}
+```
+
+| Tool | What it does |
+|---|---|
+| `delegate_run` | start a worker on a plan (as text) in a new worktree of `repo`; returns a `run_id` at once |
+| `delegate_status` | a run's state or result; `wait_seconds` (up to 50) waits for it; without `run_id`, the running runs |
+| `delegate_cancel` | stop a run and return what it changed so far |
+| `delegate_resume` | answer the question of a `needs_input` run |
+| `delegate_profiles` | the profiles you configured, and which are installed |
+
+- Runs stop when the client closes the connection; their changes stay in the worktree
+  and the result is saved. At most 8 run at once, each for at most 4 hours.
+- `--verify`, `--in-place`, `clean` and the config are not available to the client.
+- **`--root` is not a sandbox.** It limits which repositories a client can name. The
+  worker itself is an agent with your user's rights and its profile's permissions.
+- If you also use the client as a worker (a `codex` profile, for example), start that
+  profile without MCP servers, so a worker can't start workers.
+- The config file is read when the server starts: restart the client after a change.
 
 ## Profiles
 

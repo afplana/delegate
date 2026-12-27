@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Options says where and how to prepare a workspace.
@@ -45,6 +46,15 @@ type Changes struct {
 func Root(ctx context.Context, dir string) (string, error) {
 	return git(ctx, dir, "rev-parse", "--show-toplevel")
 }
+
+// CommonDir returns the git directory dir's repository writes to. For a linked
+// worktree or a submodule it is outside the working tree.
+func CommonDir(ctx context.Context, dir string) (string, error) {
+	return git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+}
+
+// cancelGrace is how long a canceled git may take to clean up.
+const cancelGrace = 2 * time.Second
 
 // Prepare creates a worktree on branch delegate/<RunID> from the repo's HEAD,
 // or with InPlace returns the repo itself after checking its branch.
@@ -132,6 +142,9 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 	// Its own process group, so Ctrl-C in a terminal reaches only delegate, which
 	// then still lists the changes of the canceled run.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// SIGTERM lets git remove its lock files; the group includes its hooks.
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = cancelGrace
 	out, err := cmd.Output()
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return "", fmt.Errorf("git %s: %s", strings.Join(args, " "), strings.TrimSpace(string(exitErr.Stderr)))

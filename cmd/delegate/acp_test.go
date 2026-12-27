@@ -18,6 +18,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if root := os.Getenv(mcpTestRootEnv); root != "" {
+		os.Exit(serveMCPForTest(root))
+	}
 	acptest.MainIfFake()
 	os.Exit(m.Run())
 }
