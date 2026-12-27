@@ -2,7 +2,7 @@
 # and a gitleaks scan of the staged diff.
 repos:
 -   repo: https://github.com/golangci/golangci-lint
-    rev: v2.14.0
+    rev: v2.16.0
     hooks:
     -   id: golangci-lint-full
 -   repo: https://github.com/gitleaks/gitleaks
