@@ -182,6 +182,7 @@ func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, st
 
 	logDir, err := createRunDir(runs, res.RunID)
 	if err != nil {
+		res.RunID = "" // no run was created, and the id may belong to another one
 		return fail(fmt.Errorf("create log dir: %w", err))
 	}
 	res.LogDir = logDir

@@ -226,6 +226,7 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 	}
 	logDir, err := createRunDir(filepath.Join(state, "runs"), res.RunID)
 	if err != nil {
+		res.RunID = "" // no run was created, and the id may belong to another one
 		return fail(fmt.Errorf("create log dir: %w", err))
 	}
 	res.LogDir = logDir

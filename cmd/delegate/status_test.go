@@ -45,9 +45,9 @@ func TestStatus_PrintsTheNewestFanOfAGroup(t *testing.T) {
 	state, err := stateDir()
 	require.NoError(t, err)
 	for id, body := range map[string]string{
-		"add-fees-20261201-100000-aaaa":   `{"group":"add-fees","status":"failed"}`,
-		"add-fees-20261202-100000-bbbb":   `{"group":"add-fees","status":"ok"}`,
-		"add-fees-x-20261203-100000-cccc": `{"group":"add-fees-x","status":"error"}`,
+		"add-fees-20261201-100000-aaaa":     `{"group":"add-fees","status":"failed"}`,
+		"add-fees-20261202-100000-1a2b3c4d": `{"group":"add-fees","status":"ok"}`,
+		"add-fees-x-20261203-100000-cccc":   `{"group":"add-fees-x","status":"error"}`,
 	} {
 		dir := filepath.Join(state, "groups", id)
 		require.NoError(t, os.MkdirAll(dir, 0o700))
