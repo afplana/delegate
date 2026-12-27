@@ -136,7 +136,7 @@ func TestExisting_KeepsTheOriginalBaseSoChangesCoverTheChain(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(first.Dir, "a.txt"), []byte("a"), 0o600))
 
-	ws, err := workspace.Existing(t.Context(), first.Dir, first.Branch, first.Base)
+	ws, err := workspace.Existing(t.Context(), repo, first.Dir, first.Branch, first.Base)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(ws.Dir, "b.txt"), []byte("b"), 0o600))
 	changes, err := ws.Changes(t.Context())
@@ -152,12 +152,12 @@ func TestExisting_Refuses(t *testing.T) {
 	first, err := workspace.Prepare(t.Context(), workspace.Options{Repo: repo, RunID: "run1", WorktreeRoot: t.TempDir()})
 	require.NoError(t, err)
 
-	_, err = workspace.Existing(t.Context(), filepath.Join(t.TempDir(), "gone"), first.Branch, first.Base)
+	_, err = workspace.Existing(t.Context(), repo, filepath.Join(t.TempDir(), "gone"), first.Branch, first.Base)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "is gone")
 
 	gittest.Run(t, first.Dir, "checkout", "-b", "other")
-	_, err = workspace.Existing(t.Context(), first.Dir, first.Branch, first.Base)
+	_, err = workspace.Existing(t.Context(), repo, first.Dir, first.Branch, first.Base)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `is on branch "other"`)
 }

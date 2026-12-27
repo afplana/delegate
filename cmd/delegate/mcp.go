@@ -41,9 +41,9 @@ const mcpInstructions = `delegate hands a written plan to a worker agent, which 
 1. Write a self-contained plan in Markdown with non-empty "# Goal", "# Steps" and "# Acceptance criteria" sections. The worker sees none of your context. Add "# Files" with what it may change: one path per line (a file, "dir/" or a glob like "pkg/*_test.go"), no sentences. Changed files that match none are listed in out_of_scope.
 2. Call delegate_run. It returns a run_id at once.
 3. Call delegate_status with that run_id and wait_seconds 50 until status is no longer "running".
-4. Review the changes before you trust them: git -C <workdir> diff <base> shows them, new files included. Run the tests in workdir. Nothing is merged or pushed.
+4. Review the changes before you trust them, with delegate_diff or git -C <workdir> diff <base>. Run the tests in workdir if you can. Nothing is merged or pushed.
 
-Status needs_input means the worker asked something (see question): answer with delegate_resume. The worktree starts from the last commit, so uncommitted changes are not in it. Runs stop when this server's client disconnects.`
+Status needs_input means the worker asked something (see question): answer with delegate_resume. To have a plan challenged by another model first, use delegate_ask. The worktree starts from the last commit, so uncommitted changes are not in it. Runs stop when this server's client disconnects.`
 
 // mcpServer runs delegate for one MCP client. Runs belong to the server, not
 // to the tool call that started them.
@@ -220,6 +220,7 @@ func (s *mcpServer) protocol() *mcp.Server {
 		Description: "List the worker profiles the user configured and whether each one's CLI is installed.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, s.profiles)
+	s.addReviewTools(server)
 	return server
 }
 
@@ -253,7 +254,7 @@ func (s *mcpServer) resume(ctx context.Context, _ *mcp.CallToolRequest, in mcpRe
 	if err != nil {
 		return nil, nil, err
 	}
-	if !within(resolved(orig.Workdir), []string{resolved(filepath.Join(s.state, "worktrees"))}) {
+	if !s.ownWorktree(orig) {
 		return nil, nil, fmt.Errorf("run %s worked in place, not in its own worktree: resume it with the delegate CLI", in.RunID)
 	}
 	note := ""
@@ -322,9 +323,7 @@ func (s *mcpServer) start(req context.Context, note string, prepare func(context
 	s.mu.Unlock()
 	go func() {
 		defer release()
-		job.res = work(ctx, ex, s.stderr)
-		s.save(job.res) // before the lock and the job go, so the result is never missing
-		ex.release()
+		job.res = workAndSave(ctx, ex, s.stderr) // before the job goes, so the result is never missing
 		s.mu.Lock()
 		delete(s.jobs, ex.res.RunID)
 		s.mu.Unlock()
@@ -440,6 +439,16 @@ func (s *mcpServer) stored(ctx context.Context, id string) (result, error) {
 		return result{}, fmt.Errorf("no run %q", id)
 	}
 	return res, nil
+}
+
+// ownWorktree reports whether run worked in a worktree delegate made for it.
+func (s *mcpServer) ownWorktree(run result) bool {
+	worktrees := resolved(filepath.Join(s.state, "worktrees"))
+	real, err := realPath(run.Workdir)
+	if err != nil { // removed since: its folder still tells
+		return resolved(filepath.Dir(run.Workdir)) == worktrees
+	}
+	return within(real, []string{worktrees})
 }
 
 // checkRepo returns the top of repo's working tree. It refuses a repo whose

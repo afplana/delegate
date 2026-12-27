@@ -64,13 +64,7 @@ func resume(ctx context.Context, id string, f resumeFlags, cfg config.Config, st
 	if failed != nil {
 		return *failed
 	}
-	defer ex.release()
-	res := work(ctx, ex, stderr)
-	// Saved before the unlock: the next resume must see that this one happened.
-	if err := saveResult(res); err != nil {
-		fmt.Fprintf(stderr, "delegate: save result: %v\n", err)
-	}
-	return res
+	return workAndSave(ctx, ex, stderr)
 }
 
 // prepareResume does everything before the worker starts. It returns the
@@ -129,7 +123,7 @@ func prepareResume(ctx context.Context, id string, f resumeFlags, cfg config.Con
 	if err != nil {
 		return fail(fmt.Errorf("run %s has no %s (it predates resume): start a new run with the answer in the plan", id, planFileName))
 	}
-	ws, err := workspace.Existing(ctx, orig.Workdir, orig.Branch, orig.Base)
+	ws, err := workspace.Existing(ctx, orig.Repo, orig.Workdir, orig.Branch, orig.Base)
 	if err != nil {
 		return fail(err)
 	}

@@ -487,9 +487,9 @@ Decisions:
 
 ## MCP server (#40)
 
-`delegate mcp --root <dir>...` serves `run`, `status`, `cancel`, `resume` and
-`profiles` as `delegate_*` tools over stdio, with the official Go SDK
-(`github.com/modelcontextprotocol/go-sdk`). `cmd/delegate/mcp.go`.
+`delegate mcp --root <dir>...` serves `run`, `status`, `cancel`, `resume`, `diff`,
+`ask`, `review`, `stats` and `profiles` as `delegate_*` tools over stdio, with the official Go SDK
+(`github.com/modelcontextprotocol/go-sdk`). `cmd/delegate/mcp.go` has the runs, `mcp_review.go` the tools around them.
 
 **Approaches considered.** A run takes minutes to hours; clients drop a tool call after
 about one.
@@ -525,6 +525,29 @@ about one.
   that drops both gets past this, so don't add delegate to the MCP servers of an agent
   you also use as a worker.
 - At most 8 runs at once, each at most 4 h, also when a profile sets no timeout.
+
+**Reviewing.**
+- `delegate_diff` exists because some clients have no shell. It returns plain text, at
+  most 40 kB per call, cut at a line end; `offset` continues and `path` narrows. External
+  diff programs and text conversion are off.
+- `delegate_ask` runs in the background and counts toward the limits like a run.
+- `delegate_stats` counts only runs in repos the client may use, so its figures can
+  differ from `delegate stats`. Runs of deleted repos are left out too.
+- `delegate_review` replaces an earlier verdict, as the CLI does.
+- `fan` is not served: a client can start several runs itself.
+
+**A worker's worktree is not trusted.** A sandboxed worker can still write every file in
+it. So `Changes`, `Existing` and `Diff` (`internal/workspace`):
+- find the git directory from the main repo's side, never through the worktree's `.git`
+  file. A rewritten one could show files from any folder;
+- never run `git status` inside nested repos, whose config can name programs: diffs use
+  `--ignore-submodules=dirty`, and new files are listed and added by name, because
+  `git add --all` does it too. Hooks and `core.fsmonitor` are off. The price: uncommitted
+  edits inside a submodule are not listed, only new commits.
+
+Clean filters from the user's own git config, such as Git LFS, still run. A worker that
+can write outside its worktree can change that config; delegate does not protect against
+it.
 
 **Workdir lock.** `resume` and `ask --continue` hold a non-blocking `flock` on the
 worktree until the result is saved, so two processes never work in it at once. This
