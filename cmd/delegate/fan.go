@@ -183,26 +183,13 @@ func runSlices(ctx context.Context, m fan.Manifest, contract string, events bool
 				contract: contract,
 				group:    m.Group,
 			}, cfg, stderr)
-			saveResult(results[i], stderr)
+			if err := saveResult(results[i]); err != nil {
+				fmt.Fprintf(stderr, "delegate: save result: %v\n", err)
+			}
 		})
 	}
 	wg.Wait()
 	return results
-}
-
-// saveResult writes a slice's result.json, as `run` does through emit.
-func saveResult(res result, stderr io.Writer) {
-	if res.LogDir == "" {
-		return
-	}
-	line, err := json.Marshal(res)
-	if err != nil {
-		fmt.Fprintf(stderr, "delegate: encode result: %v\n", err)
-		return
-	}
-	if err := os.WriteFile(filepath.Join(res.LogDir, "result.json"), line, 0o600); err != nil { //nolint:gosec // G703: LogDir is built by delegate from a generated run id
-		fmt.Fprintf(stderr, "delegate: save result: %v\n", err)
-	}
 }
 
 // groupStatus: error if any run errored; ok only when every run is ok and

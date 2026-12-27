@@ -25,6 +25,8 @@ type resumeFlags struct {
 	timeout time.Duration
 	verify  stringList
 	events  bool
+	// noVerify drops the original run's commands instead of repeating them.
+	noVerify bool
 }
 
 // runResume implements `delegate resume <run-id> --answer "..."`: it answers a
@@ -58,6 +60,22 @@ func runResume(ctx context.Context, args []string, stdout, stderr io.Writer, cfg
 // resume does one resumed run. Failures of delegate itself, and every refusal,
 // become status "error".
 func resume(ctx context.Context, id string, f resumeFlags, cfg config.Config, stderr io.Writer) result {
+	ex, failed := prepareResume(ctx, id, f, cfg)
+	if failed != nil {
+		return *failed
+	}
+	defer ex.release()
+	res := work(ctx, ex, stderr)
+	// Saved before the unlock: the next resume must see that this one happened.
+	if err := saveResult(res); err != nil {
+		fmt.Fprintf(stderr, "delegate: save result: %v\n", err)
+	}
+	return res
+}
+
+// prepareResume does everything before the worker starts. It returns the
+// result to report when the run cannot be resumed, else nil.
+func prepareResume(ctx context.Context, id string, f resumeFlags, cfg config.Config) (execution, *result) {
 	start := time.Now()
 	res := result{
 		RunID:        newRunID(start),
@@ -65,11 +83,11 @@ func resume(ctx context.Context, id string, f resumeFlags, cfg config.Config, st
 		StartedAt:    start.UTC().Format(time.RFC3339),
 		FilesChanged: []string{},
 	}
-	fail := func(err error) result {
+	fail := func(err error) (execution, *result) {
 		res.Status = "error"
 		res.Error = err.Error()
 		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return execution{}, &res
 	}
 
 	if outer := os.Getenv(runIDEnv); outer != "" {
@@ -116,9 +134,20 @@ func resume(ctx context.Context, id string, f resumeFlags, cfg config.Config, st
 		return fail(err)
 	}
 
+	unlock, err := lockWorkdir(ws.Dir)
+	if err != nil {
+		return fail(err)
+	}
+	// Checked again under the lock: another resume may have just finished.
+	if _, err := loadResumable(runs, id); err != nil {
+		unlock()
+		return fail(err)
+	}
+
 	logDir, err := createRunDir(filepath.Join(state, "runs"), res.RunID)
 	if err != nil {
 		res.RunID = "" // no run was created, and the id may belong to another one
+		unlock()
 		return fail(fmt.Errorf("create log dir: %w", err))
 	}
 	res.LogDir = logDir
@@ -126,9 +155,15 @@ func resume(ctx context.Context, id string, f resumeFlags, cfg config.Config, st
 
 	verify := []string(f.verify)
 	if len(verify) == 0 {
+		// At most one of the two is set.
+		verify = append(verify, orig.VerifySkipped...)
 		for _, v := range orig.Verify {
 			verify = append(verify, v.Cmd)
 		}
+	}
+	if f.noVerify {
+		// Recorded, so a later resume with the CLI runs them again.
+		res.VerifySkipped, verify = verify, nil
 	}
 
 	full := runner.WorkerContract + string(planText) +
@@ -146,6 +181,7 @@ func resume(ctx context.Context, id string, f resumeFlags, cfg config.Config, st
 		verify:   verify,
 		events:   f.events,
 		policy:   cfg.Permissions,
+		unlock:   unlock,
 	}
 	if profile.Transport == runner.TransportACP {
 		if sessionID := readSessionID(filepath.Join(runs, id)); sessionID != "" {
@@ -155,7 +191,7 @@ func resume(ctx context.Context, id string, f resumeFlags, cfg config.Config, st
 				"\n\nContinue the task in this worktree.\n" + runner.SummaryInstruction
 		}
 	}
-	return work(ctx, ex, stderr)
+	return ex, nil
 }
 
 // loadResumable reads run id's result and refuses unless it is a needs_input

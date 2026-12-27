@@ -46,7 +46,7 @@ func shutdownContext(parent context.Context) (context.Context, context.CancelFun
 // and the config is passed in so tests can use a fake worker.
 func runCommands(ctx context.Context, args []string, stdout, stderr io.Writer, cfg config.Config) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: delegate <run|resume|ask|fan|status|review|stats|clean|profiles|doctor|skill|version>")
+		fmt.Fprintln(stderr, "usage: delegate <run|resume|ask|fan|status|review|stats|clean|profiles|doctor|skill|mcp|version>")
 		return 2
 	}
 	switch args[0] {
@@ -72,12 +72,10 @@ func runCommands(ctx context.Context, args []string, stdout, stderr io.Writer, c
 		return runDoctor(ctx, stdout, cfg)
 	case "skill":
 		return runSkill(args[1:], stdout, stderr)
+	case "mcp":
+		return runMCP(ctx, args[1:], stderr, cfg)
 	case "version":
-		var module string
-		if info, ok := debug.ReadBuildInfo(); ok {
-			module = info.Main.Version
-		}
-		fmt.Fprintln(stdout, resolveVersion(version, module))
+		fmt.Fprintln(stdout, currentVersion())
 		return 0
 	default:
 		fmt.Fprintf(stderr, "delegate: unknown command %q\n", args[0])
@@ -97,6 +95,14 @@ func userConfigFile() string {
 		base = filepath.Join(home, ".config")
 	}
 	return filepath.Join(base, "delegate", "config.yaml")
+}
+
+func currentVersion() string {
+	var module string
+	if info, ok := debug.ReadBuildInfo(); ok {
+		module = info.Main.Version
+	}
+	return resolveVersion(version, module)
 }
 
 // resolveVersion prefers the -ldflags version, then the module version Go

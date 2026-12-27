@@ -51,6 +51,7 @@ type result struct {
 	Usage          *usage         `json:"usage,omitempty"`           // absent when the CLI's output could not be parsed
 	Denied         []acp.Denial   `json:"denied,omitempty"`          // ACP permission requests the policy refused
 	Verify         []verifyResult `json:"verify,omitempty"`
+	VerifySkipped  []string       `json:"verify_skipped,omitempty"` // the original run's checks that an MCP resume did not run
 	LogDir         string         `json:"log_dir,omitempty"`
 	Error          string         `json:"error,omitempty"`
 }
@@ -99,6 +100,7 @@ type runFlags struct {
 	events              bool
 	contract            string // text of a fan's shared contract; empty for plain runs
 	group               string // fan group name; empty for plain runs
+	plan                string // the plan itself, instead of the file task
 }
 
 // sharedContractHeader introduces a fan's contract after the slice's plan.
@@ -148,10 +150,8 @@ func emit(res result, stdout, stderr io.Writer) int {
 		return 1
 	}
 	// Saved first: printing to a pipe whose reader is gone ends the process.
-	if res.LogDir != "" {
-		if err := os.WriteFile(filepath.Join(res.LogDir, "result.json"), line, 0o600); err != nil { //nolint:gosec // G703: LogDir is built by delegate from a generated run id
-			fmt.Fprintf(stderr, "delegate: save result: %v\n", err)
-		}
+	if err := saveResult(res); err != nil {
+		fmt.Fprintf(stderr, "delegate: save result: %v\n", err)
 	}
 	fmt.Fprintln(stdout, string(line))
 	if res.Status != "ok" {
@@ -160,8 +160,36 @@ func emit(res result, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// saveResult writes res as result.json in its log dir, if it has one.
+func saveResult(res result) error {
+	if res.LogDir == "" {
+		return nil
+	}
+	line, err := json.Marshal(res)
+	if err != nil {
+		return fmt.Errorf("encode result: %w", err)
+	}
+	// Renamed into place, so a reader never sees half a file.
+	tmp := filepath.Join(res.LogDir, ".result.json.tmp")
+	if err := os.WriteFile(tmp, line, 0o600); err != nil { //nolint:gosec // G703: LogDir is built by delegate from a generated run id
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(res.LogDir, "result.json")) //nolint:gosec // G703: as above
+}
+
 // execute does one run. Failures of delegate itself become status "error".
-func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Writer) (final result) {
+func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Writer) result {
+	ex, failed := prepareRun(ctx, f, cfg, stderr)
+	if failed != nil {
+		return *failed
+	}
+	return work(ctx, ex, stderr)
+}
+
+// prepareRun does everything before the worker starts: it checks the request
+// and creates the log dir and the worktree. It returns the result to report
+// when the run cannot start, else nil.
+func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Writer) (execution, *result) {
 	start := time.Now()
 	res := result{
 		RunID:        newRunID(start),
@@ -171,11 +199,11 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 		FilesChanged: []string{},
 		Group:        f.group,
 	}
-	fail := func(err error) result {
+	fail := func(err error) (execution, *result) {
 		res.Status = "error"
 		res.Error = err.Error()
 		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return execution{}, &res
 	}
 
 	// A worker is a full agent session that may have the delegate skill; it
@@ -212,11 +240,15 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 	if f.timeout > 0 {
 		profile.Timeout = f.timeout
 	}
-	planText, err := os.ReadFile(f.task)
-	if err != nil {
-		return fail(fmt.Errorf("read task: %w", err))
+	planText := f.plan
+	if planText == "" {
+		data, err := os.ReadFile(f.task)
+		if err != nil {
+			return fail(fmt.Errorf("read task: %w", err))
+		}
+		planText = string(data)
 	}
-	parsed := plan.Parse(string(planText))
+	parsed := plan.Parse(planText)
 	if missing := parsed.Missing(); len(missing) > 0 {
 		return fail(fmt.Errorf("plan missing sections: %s", strings.Join(missing, ", ")))
 	}
@@ -246,22 +278,22 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 	}
 	res.Workdir, res.Branch, res.Base, res.Dirty = ws.Dir, ws.Branch, ws.Base, ws.Dirty
 
-	prompt := runner.WorkerContract + string(planText) + runner.SummaryInstruction
+	prompt := runner.WorkerContract + planText + runner.SummaryInstruction
 	if f.contract != "" {
-		prompt = runner.WorkerContract + string(planText) + sharedContractHeader + f.contract + runner.SummaryInstruction
+		prompt = runner.WorkerContract + planText + sharedContractHeader + f.contract + runner.SummaryInstruction
 	}
-	return work(ctx, execution{
+	return execution{
 		res:      res,
 		start:    start,
 		profile:  profile,
 		ws:       ws,
-		planText: string(planText),
+		planText: planText,
 		parsed:   parsed,
 		prompt:   prompt,
 		verify:   f.verify,
 		events:   f.events,
 		policy:   cfg.Permissions,
-	}, stderr)
+	}, nil
 }
 
 // execution is everything `run` and `resume` share once the workspace exists:
@@ -286,6 +318,15 @@ type execution struct {
 	// plan scope check, no verify, and the reply goes in Answer.
 	ask      bool
 	question string // the ask's new message (question.md)
+	// unlock releases the workdir of a resumed run; nil for a new worktree.
+	unlock func()
+}
+
+// release unlocks the workdir, if this execution locked it.
+func (ex execution) release() {
+	if ex.unlock != nil {
+		ex.unlock()
+	}
 }
 
 // work runs the worker, saves the logs, collects the changes, runs the

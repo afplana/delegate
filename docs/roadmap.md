@@ -60,7 +60,7 @@ Every card ends the same way: `make check` green, then a commit.
 | `delegate resume`: answer a `needs_input` run in the same worktree | ✅ card 32 (Done 2026-12-02) |
 | `delegate ask`: multi-turn feedback from another model on a plan | ✅ [#38](https://github.com/afplana/delegate/issues/38) (Done 2026-12-18) |
 | `delegate fan`: one feature across several repos, one worker per repo | ✅ [#39](https://github.com/afplana/delegate/issues/39) (Done 2026-12-18) |
-| `delegate mcp`: delegate as an MCP server | ⬜ [#40](https://github.com/afplana/delegate/issues/40) (card 33) |
+| `delegate mcp`: delegate as an MCP server | 🚧 [#40](https://github.com/afplana/delegate/issues/40) (card 33): `run`, `status`, `cancel`, `resume` and `profiles` work; `ask`, `review` and `stats` are next |
 | `delegate mcp`: long runs as MCP Tasks (blocked on the Go SDK) | ⬜ [#41](https://github.com/afplana/delegate/issues/41) |
 | Best-of-N: parallel runs, each verified, ranked | ⬜ [#42](https://github.com/afplana/delegate/issues/42) (card 34) |
 | Escalation ladder named by the caller | ⬜ [#43](https://github.com/afplana/delegate/issues/43) (card 35) |
