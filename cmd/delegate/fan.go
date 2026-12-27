@@ -264,8 +264,13 @@ func saveGroup(g groupResult, line []byte, start time.Time) error {
 	if len(g.Runs) > 0 && g.Runs[0].RunID != "" {
 		id = g.Runs[0].RunID
 	}
-	dir := filepath.Join(state, "groups", g.Group+"-"+id)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	groups := filepath.Join(state, "groups")
+	if err := os.MkdirAll(groups, 0o700); err != nil {
+		return fmt.Errorf("create groups dir: %w", err)
+	}
+	// Mkdir, not MkdirAll: never overwrite an earlier fan's result.
+	dir := filepath.Join(groups, g.Group+"-"+id)
+	if err := os.Mkdir(dir, 0o700); err != nil {
 		return fmt.Errorf("create group dir: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, groupFileName), line, 0o600); err != nil { //nolint:gosec // G703: dir is built from a validated group name and a generated run id

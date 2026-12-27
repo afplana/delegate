@@ -180,8 +180,9 @@ func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, st
 		profile.Timeout = f.timeout
 	}
 
-	logDir := filepath.Join(runs, res.RunID)
-	if err := os.MkdirAll(logDir, 0o700); err != nil {
+	logDir, err := createRunDir(runs, res.RunID)
+	if err != nil {
+		res.RunID = "" // no run was created, and the id may belong to another one
 		return fail(fmt.Errorf("create log dir: %w", err))
 	}
 	res.LogDir = logDir

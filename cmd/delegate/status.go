@@ -13,8 +13,9 @@ import (
 	"github.com/afplana/delegate/internal/history"
 )
 
-// runIDSuffix is the tail of a group dir name: the first run's id.
-var runIDSuffix = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-f]{4}$`)
+// runIDSuffix is the tail of a group dir name: the first run's id. Ids from
+// before 32-bit suffixes have 4 hex chars; new ones have 8.
+var runIDSuffix = regexp.MustCompile(`^\d{8}-\d{6}-(?:[0-9a-f]{4}|[0-9a-f]{8})$`)
 
 // runStatus implements `delegate status <run-id|group>`: print a stored
 // result on one line.

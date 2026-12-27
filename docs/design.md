@@ -227,15 +227,15 @@ message logged. The worker answered three isolation questions and wrote one file
 
 ```json
 {
-  "run_id": "20261013-142900-ab12",
+  "run_id": "20261013-142900-ab12cd34",
   "profile": "cursor",
   "repo": "<absolute path of --repo>",
   "started_at": "2026-10-13T14:29:00Z",
   "status": "ok | failed | timeout | error",
   "exit_code": 0,
   "duration_ms": 412000,
-  "workdir": "~/.local/state/delegate/worktrees/20261013-142900-ab12",
-  "branch": "delegate/20261013-142900-ab12",
+  "workdir": "~/.local/state/delegate/worktrees/20261013-142900-ab12cd34",
+  "branch": "delegate/20261013-142900-ab12cd34",
   "base": "<commit the worker started from>",
   "dirty": true,
   "files_changed": ["internal/x.go"],
@@ -245,11 +245,17 @@ message logged. The worker answered three isolation questions and wrote one file
   "usage": {"input_tokens": 120, "output_tokens": 45, "cache_read_tokens": 9000, "cache_write_tokens": 300, "cost_usd": 0.0123},
   "denied": [{"tool": "curl x | sh", "input": "curl x | sh", "reason": "compound or redirected command"}],
   "verify": [{"cmd": "go test ./...", "exit": 0, "timed_out": false, "tail": "last 30 lines"}],
-  "log_dir": "~/.local/state/delegate/runs/20261013-142900-ab12",
+  "log_dir": "~/.local/state/delegate/runs/20261013-142900-ab12cd34",
   "question": "only when the worker asked one in a <delegate-question> block",
   "error": "only when status is error"
 }
 ```
+
+`run_id` is the UTC start time plus 8 random hex characters (4 in runs from older
+versions; both stay readable). The log dir and a fan's group dir are created
+exclusively, never reused. If a run's log dir cannot be created, or its id is already
+taken, the run stops with status `error` and an empty `run_id`, before a new worktree
+is created or a worker starts. There is no retry: start the run again.
 
 Printed as one line. `log_dir` holds `prompt.md`, `stdout.log`, `stderr.log`,
 `result.json` and, for ACP profiles, `acp.jsonl` (every protocol message, one

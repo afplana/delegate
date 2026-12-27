@@ -123,22 +123,22 @@ Output (one line, pretty-printed here):
 
 ```json
 {
-  "run_id": "20261015-085020-f97f",
+  "run_id": "20261015-085020-f97f3b1c",
   "profile": "cursor",
   "repo": "~/src/delegate",
   "started_at": "2026-10-15T08:50:20Z",
   "status": "ok",
   "exit_code": 0,
   "duration_ms": 68134,
-  "workdir": "~/.local/state/delegate/worktrees/20261015-085020-f97f",
-  "branch": "delegate/20261015-085020-f97f",
+  "workdir": "~/.local/state/delegate/worktrees/20261015-085020-f97f3b1c",
+  "branch": "delegate/20261015-085020-f97f3b1c",
   "base": "69d9d67…",
   "files_changed": ["cmd/delegate/version_test.go"],
   "diffstat": "1 file changed, 18 insertions(+)",
   "summary": "Added version_test.go only … acceptance criteria met.",
   "usage": {"input_tokens": 17070, "output_tokens": 412, "cache_read_tokens": 64, "cache_write_tokens": 0},
   "verify": [{"cmd": "go test ./...", "exit": 0, "tail": "ok  …/cmd/delegate 1.2s"}],
-  "log_dir": "~/.local/state/delegate/runs/20261015-085020-f97f"
+  "log_dir": "~/.local/state/delegate/runs/20261015-085020-f97f3b1c"
 }
 ```
 

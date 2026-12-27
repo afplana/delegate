@@ -45,9 +45,9 @@ func TestStatus_PrintsTheNewestFanOfAGroup(t *testing.T) {
 	state, err := stateDir()
 	require.NoError(t, err)
 	for id, body := range map[string]string{
-		"add-fees-20261201-100000-aaaa":   `{"group":"add-fees","status":"failed"}`,
-		"add-fees-20261202-100000-bbbb":   `{"group":"add-fees","status":"ok"}`,
-		"add-fees-x-20261203-100000-cccc": `{"group":"add-fees-x","status":"error"}`,
+		"add-fees-20261201-100000-aaaa":     `{"group":"add-fees","status":"failed"}`,
+		"add-fees-20261202-100000-1a2b3c4d": `{"group":"add-fees","status":"ok"}`,
+		"add-fees-x-20261203-100000-cccc":   `{"group":"add-fees-x","status":"error"}`,
 	} {
 		dir := filepath.Join(state, "groups", id)
 		require.NoError(t, os.MkdirAll(dir, 0o700))
@@ -74,4 +74,19 @@ func TestStatus_Usage(t *testing.T) {
 	code := runCommands(t.Context(), []string{"status"}, &stdout, &stderr, withProfiles(fakeWorker("true")))
 	assert.Equal(t, 2, code)
 	assert.True(t, strings.Contains(stderr.String(), "usage: delegate status"))
+}
+
+func TestRunIDSuffix_AcceptsOldAndNewIDs(t *testing.T) {
+	for _, tc := range []struct {
+		id   string
+		want bool
+	}{
+		{"20261201-100000-dead", true},     // id from before 32-bit suffixes
+		{"20261201-100000-1a2b3c4d", true}, // new id
+		{"20261201-100000-1a2b3c", false},  // 6 hex chars
+		{"20261201-100000-1a2b3c4d5", false},
+		{"20261201-100000-XYZW", false},
+	} {
+		assert.Equal(t, tc.want, runIDSuffix.MatchString(tc.id), tc.id)
+	}
 }

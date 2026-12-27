@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/afplana/delegate/internal/gittest"
 	"github.com/afplana/delegate/internal/runner"
@@ -280,4 +282,17 @@ func TestGroupStatus(t *testing.T) {
 			assert.Equal(t, tt.want, groupStatus(tt.runs))
 		})
 	}
+}
+
+func TestSaveGroup_CollisionKeepsTheEarlierResult(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	g := groupResult{Group: "add-fees", Runs: []result{{RunID: "20261221-121500-1a2b3c4d"}}}
+	require.NoError(t, saveGroup(g, []byte("first"), time.Now()))
+
+	err := saveGroup(g, []byte("second"), time.Now())
+
+	require.ErrorIs(t, err, fs.ErrExist)
+	state, err := stateDir()
+	require.NoError(t, err)
+	assert.Equal(t, "first", readFile(t, filepath.Join(state, "groups", "add-fees-20261221-121500-1a2b3c4d", groupFileName)))
 }
