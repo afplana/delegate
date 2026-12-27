@@ -160,6 +160,46 @@ func TestAsk_WarnsWhenFilesChanged(t *testing.T) {
 	assert.Contains(t, stderr, "delegate: ask changed files despite read-only: oops.txt")
 }
 
+func TestAsk_EmptyAnswerIsFailed(t *testing.T) {
+	cursorJSON := fakeWorker(`printf '{"result":"","usage":{"inputTokens":7}}'`)
+	p := cursorJSON["fake"]
+	p.Parse = runner.ParseCursorJSON
+	cursorJSON["fake"] = p
+
+	tests := []struct {
+		name     string
+		profiles map[string]runner.Profile
+	}{
+		{name: "no output", profiles: fakeWorker(`true`)},
+		{name: "only whitespace", profiles: fakeWorker(`printf ' \n\n'`)},
+		{name: "empty reply in the CLI's JSON", profiles: cursorJSON},
+		{name: "no message over ACP", profiles: acpWorker(t, acptest.Script{})},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newResumeEnv(t)
+
+			code, res, _ := e.ask(tt.profiles, "--repo", e.repo, "--profile", "fake", "--message", "q")
+
+			assert.Equal(t, 1, code)
+			assert.Equal(t, "failed", res.Status)
+			assert.Equal(t, 0, res.ExitCode)
+			assert.Contains(t, res.Error, "without an answer")
+			assert.Empty(t, res.Answer)
+		})
+	}
+}
+
+func TestAsk_CrashKeepsItsOwnReason(t *testing.T) {
+	e := newResumeEnv(t)
+
+	_, res, _ := e.ask(fakeWorker(`exit 3`), "--repo", e.repo, "--profile", "fake", "--message", "q")
+
+	assert.Equal(t, "failed", res.Status)
+	assert.Equal(t, 3, res.ExitCode)
+	assert.Empty(t, res.Error, "the exit code is the reason, not the missing answer")
+}
+
 func TestAsk_ContinueRefusals(t *testing.T) {
 	ok := fakeWorker(`printf '<delegate-summary>\nDone\n</delegate-summary>\n'`)
 
