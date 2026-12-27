@@ -521,7 +521,7 @@ about one.
 - No in-place runs, `clean` or config changes. A resume of an in-place run is refused.
 - A repo inside delegate's own worktrees is refused, as is `delegate mcp` started inside a
   worker: a worker must not start workers. It looks at `DELEGATE_RUN_ID` and at the
-  current folder, because some clients start servers without the environment. A client
+  current folder, because some clients start servers without the environment (Codex 0.180 does). A client
   that drops both gets past this, so don't add delegate to the MCP servers of an agent
   you also use as a worker.
 - At most 8 runs at once, each at most 4 h, also when a profile sets no timeout.

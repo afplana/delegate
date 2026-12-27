@@ -38,10 +38,10 @@ const (
 
 const mcpInstructions = `delegate hands a written plan to a worker agent, which edits a new git worktree of the repo. You plan and review; the worker types.
 
-1. Write a self-contained plan in Markdown with non-empty "# Goal", "# Steps" and "# Acceptance criteria" sections. The worker sees none of your context. Add "# Files" with the paths it may change.
+1. Write a self-contained plan in Markdown with non-empty "# Goal", "# Steps" and "# Acceptance criteria" sections. The worker sees none of your context. Add "# Files" with what it may change: one path per line (a file, "dir/" or a glob like "pkg/*_test.go"), no sentences. Changed files that match none are listed in out_of_scope.
 2. Call delegate_run. It returns a run_id at once.
 3. Call delegate_status with that run_id and wait_seconds 50 until status is no longer "running".
-4. Review the changes in workdir against base before you trust them, and run the tests there. Nothing is merged or pushed.
+4. Review the changes before you trust them: git -C <workdir> diff <base> shows them, new files included. Run the tests in workdir. Nothing is merged or pushed.
 
 Status needs_input means the worker asked something (see question): answer with delegate_resume. The worktree starts from the last commit, so uncommitted changes are not in it. Runs stop when this server's client disconnects.`
 
@@ -83,7 +83,7 @@ type mcpStarted struct {
 }
 
 type mcpRunInput struct {
-	Plan           string `json:"plan" jsonschema:"the plan as Markdown, with non-empty # Goal, # Steps and # Acceptance criteria sections"`
+	Plan           string `json:"plan" jsonschema:"the plan as Markdown, with non-empty # Goal, # Steps and # Acceptance criteria sections; optional # Files lists what the worker may change, one path per line, no sentences"`
 	Repo           string `json:"repo" jsonschema:"absolute path of the git repository"`
 	Profile        string `json:"profile,omitempty" jsonschema:"worker profile name from delegate_profiles; the user's default when omitted"`
 	TimeoutMinutes int    `json:"timeout_minutes,omitempty" jsonschema:"stop the worker after this many minutes (1-240; default: the profile's)"`

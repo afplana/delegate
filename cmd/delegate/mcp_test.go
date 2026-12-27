@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -90,6 +91,23 @@ func TestMCP_ToolsAreTheSafeOnes(t *testing.T) {
 		}
 	}
 	assert.ElementsMatch(t, []string{"delegate_run", "delegate_status", "delegate_cancel", "delegate_resume", "delegate_profiles"}, names)
+}
+
+// Clients see only these texts. Without the format, Codex wrote a sentence under
+// # Files, and every changed file was reported as out of scope.
+func TestMCP_TellsClientsThePlanFormatAndHowToReview(t *testing.T) {
+	e := newMCPEnv(t, fakeWorker("true"))
+
+	list, err := e.client.ListTools(t.Context(), nil)
+
+	require.NoError(t, err)
+	i := slices.IndexFunc(list.Tools, func(tool *mcp.Tool) bool { return tool.Name == "delegate_run" })
+	schema, err := json.Marshal(list.Tools[i].InputSchema)
+	require.NoError(t, err)
+	assert.Contains(t, string(schema), "one path per line")
+	instructions := e.client.InitializeResult().Instructions
+	assert.Contains(t, instructions, "one path per line")
+	assert.Contains(t, instructions, "git -C <workdir> diff <base>")
 }
 
 func TestMCP_RunReturnsAtOnceAndStatusReturnsTheResult(t *testing.T) {
