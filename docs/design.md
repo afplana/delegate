@@ -247,7 +247,7 @@ message logged. The worker answered three isolation questions and wrote one file
   "verify": [{"cmd": "go test ./...", "exit": 0, "timed_out": false, "tail": "last 30 lines"}],
   "log_dir": "~/.local/state/delegate/runs/20261013-142900-ab12cd34",
   "question": "only when the worker asked one in a <delegate-question> block",
-  "error": "only when status is error"
+  "error": "when status is error, or failed because an ask got no answer"
 }
 ```
 
@@ -398,6 +398,12 @@ another model and returns its answer in the one-line result: `"kind": "ask"`,
   edge cases and failure modes, propose simpler options, at most about 400
   words, numbered, `path:line` for code claims. No summary block is requested;
   the parsed reply is the answer.
+- **No answer is `failed`.** When the agent ends normally but the reply is empty, the
+  status is `failed` and `error` says so, for every profile: some CLIs exit 0 when they
+  stopped early (issue #51). Only an empty reply is detected, not an unfinished one
+  ("let me check that..."). A timeout, non-zero exit or other stop reason keeps its own
+  status without `error`. A `run` is not checked: its result is the diff, and `--verify`
+  judges that.
 - **Policy.** `acp.Policy{Allow: acp.ReadOnlyAllow, Deny: <config deny>, ReadOnly: true}`:
   every edit, delete and move is refused with "read-only: ask does not change
   files"; shell commands must match `ReadOnlyAllow` (git status/diff/log/show,

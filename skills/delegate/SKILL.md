@@ -97,7 +97,7 @@ Wait for the completion notification, then read the single JSON line:
 
 | Field | Use it for |
 |---|---|
-| `status` | `ok` / `needs_input` (worker asked something — see `question`) / `failed` (non-zero exit) / `timeout` / `error` (delegate itself failed — see `error`) |
+| `status` | `ok` / `needs_input` (worker asked something — see `question`) / `failed` (non-zero exit, or an ask without an answer) / `timeout` / `error` (delegate itself failed — see `error`) |
 | `workdir`, `branch`, `base` | where the work is, and the commit it started from |
 | `files_changed`, `diffstat` | scope check before reading any code |
 | `dirty` | the repo had uncommitted files: the worker didn't see them (worktree), or `files_changed` includes them (`--in-place`). Say so in the report |
@@ -127,7 +127,8 @@ Wait for the completion notification, then read the single JSON line:
 When you want a plan or an idea challenged before you commit to it, ask another
 model: `delegate ask --profile <other> --question <file>` (the profile should
 not be the model that wrote the plan). It runs read-only in its own worktree
-and prints one JSON line; read `answer`. If a point is wrong, push back with
+and prints one JSON line; read `answer`. Any status but `ok` means there is no
+usable opinion: say so, and never report it as agreement. If a point is wrong, push back with
 `delegate ask --continue <run_id> --message "..."`, citing the code that shows
 it. Then decide yourself: the answer is input, never a verdict.
 

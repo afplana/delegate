@@ -146,7 +146,7 @@ Output (one line, pretty-printed here):
 |---|---|---|
 | `ok` | worker exited 0 | 0 |
 | `needs_input` | worker exited 0 but asked a question in a `<delegate-question>` block (see `question`); the parts it was unsure about are not done | 1 |
-| `failed` | worker exited non-zero (partial work is still in the worktree) | 1 |
+| `failed` | worker exited non-zero (partial work is still in the worktree), or an ask got no answer (see `error`) | 1 |
 | `timeout` | worker was stopped, including its child processes | 1 |
 | `error` | delegate itself could not run (see `error`) | 1 |
 
@@ -285,6 +285,8 @@ conversation, in the same worktree and profile (`--profile` and `--repo` are
 refused). An ACP profile resumes the agent session when it can; otherwise, and
 for exec profiles, the prompt replays every earlier question and answer. The
 result has `continued_from`. Only an ask with status `ok` can be continued.
+An ask that ends with an empty answer is `failed`, with the reason in `error`; to retry
+a follow-up, continue the last `ok` ask again.
 Treat the answer as input, not a verdict.
 
 ### Several repos: `delegate fan`

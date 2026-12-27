@@ -407,6 +407,11 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 		res.Kind = "ask"
 		res.Answer = strings.TrimSpace(reply)
 		res.Status = status(out, false)
+		// Some CLIs exit 0 when they stopped early; the answer is all an ask delivers.
+		if res.Status == "ok" && res.Answer == "" {
+			res.Status = "failed"
+			res.Error = "the agent finished without an answer: check stderr.log and stdout.log in log_dir, then ask again"
+		}
 		res.DurationMS = time.Since(start).Milliseconds()
 		return res
 	}
