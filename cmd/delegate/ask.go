@@ -75,7 +75,18 @@ func runAsk(ctx context.Context, args []string, stdout, stderr io.Writer, cfg co
 
 // ask does one ask turn. Failures of delegate itself, and every refusal,
 // become status "error".
-func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, stderr io.Writer) (out result) {
+func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, stderr io.Writer) result {
+	ex, failed := prepareAsk(ctx, f, cfg, stdin, stderr)
+	if failed != nil {
+		return *failed
+	}
+	return workAndSave(ctx, ex, stderr)
+}
+
+// prepareAsk does everything before the reviewer starts. It returns the result
+// to report when the ask cannot start, else nil.
+func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, stderr io.Writer) (execution, *result) {
+	var unlock func() // set once a continued conversation's worktree is locked
 	start := time.Now()
 	res := result{
 		RunID:         newRunID(start),
@@ -86,11 +97,14 @@ func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, st
 		StartedAt:     start.UTC().Format(time.RFC3339),
 		FilesChanged:  []string{},
 	}
-	fail := func(err error) result {
+	fail := func(err error) (execution, *result) {
+		if unlock != nil {
+			unlock()
+		}
 		res.Status = "error"
 		res.Error = err.Error()
 		res.DurationMS = time.Since(start).Milliseconds()
-		return res
+		return execution{}, &res
 	}
 
 	if outer := os.Getenv(runIDEnv); outer != "" {
@@ -160,21 +174,14 @@ func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, st
 		if _, err := exec.LookPath(profile.Command); err != nil {
 			return fail(fmt.Errorf("profile %q: command %q not on PATH: install it and continue again (ask never switches profile)", profile.Name, profile.Command))
 		}
-		ws, err = workspace.Existing(ctx, orig.Workdir, orig.Branch, orig.Base)
+		ws, err = workspace.Existing(ctx, orig.Repo, orig.Workdir, orig.Branch, orig.Base)
 		if err != nil {
 			return fail(err)
 		}
-		unlock, err := lockWorkdir(ws.Dir)
+		unlock, err = lockWorkdir(ws.Dir)
 		if err != nil {
 			return fail(err)
 		}
-		defer func() {
-			// Saved before the unlock: the next --continue replays this answer.
-			if err := saveResult(out); err != nil {
-				fmt.Fprintf(stderr, "delegate: save result: %v\n", err)
-			}
-			unlock()
-		}()
 		prompt, err = replayPrompt(runs, f.continueID, message)
 		if err != nil {
 			return fail(err)
@@ -215,7 +222,7 @@ func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, st
 	}
 	res.Workdir, res.Branch, res.Base = ws.Dir, ws.Branch, ws.Base
 
-	return work(ctx, execution{
+	return execution{
 		res:             res,
 		start:           start,
 		profile:         profile,
@@ -228,7 +235,8 @@ func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, st
 		fallbackPrompt:  fallbackPrompt,
 		ask:             true,
 		question:        message,
-	}, stderr)
+		unlock:          unlock,
+	}, nil
 }
 
 // readMessage returns the new message of an ask turn.

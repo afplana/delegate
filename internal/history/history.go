@@ -34,6 +34,7 @@ type Usage struct {
 type Run struct {
 	ID      string `json:"run_id"`
 	Profile string `json:"profile"`
+	Repo    string `json:"repo"`
 	Status  string `json:"status"`
 	Usage   *Usage `json:"usage"`
 	// ResumedFrom is the run this one continued after a question.

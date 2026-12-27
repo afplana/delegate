@@ -322,6 +322,17 @@ type execution struct {
 	unlock func()
 }
 
+// workAndSave is work for an execution that continues in a locked workdir. It
+// saves before the unlock: whoever locks it next must see this result.
+func workAndSave(ctx context.Context, ex execution, stderr io.Writer) result {
+	defer ex.release()
+	res := work(ctx, ex, stderr)
+	if err := saveResult(res); err != nil {
+		fmt.Fprintf(stderr, "delegate: save result: %v\n", err)
+	}
+	return res
+}
+
 // release unlocks the workdir, if this execution locked it.
 func (ex execution) release() {
 	if ex.unlock != nil {
@@ -390,6 +401,11 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	if err != nil && !canceled {
 		// Keep whatever the worker produced: a failed run is when the logs matter.
 		res.Denied = out.Denied
+		if changes, changesErr := ws.Changes(ctx); changesErr != nil {
+			fmt.Fprintf(stderr, "delegate: list changes: %v\n", changesErr)
+		} else if changes.Files != nil {
+			res.FilesChanged, res.Diffstat = changes.Files, changes.Diffstat
+		}
 		return fail(errors.Join(err, writeRunLogs(logDir, out)))
 	}
 	if err := writeRunLogs(logDir, out); err != nil {

@@ -90,7 +90,7 @@ func TestMCP_ToolsAreTheSafeOnes(t *testing.T) {
 			assert.NotContains(t, string(schema), `"`+banned+`"`, tool.Name)
 		}
 	}
-	assert.ElementsMatch(t, []string{"delegate_run", "delegate_status", "delegate_cancel", "delegate_resume", "delegate_profiles"}, names)
+	assert.ElementsMatch(t, []string{"delegate_run", "delegate_status", "delegate_cancel", "delegate_resume", "delegate_profiles", "delegate_diff", "delegate_ask", "delegate_review", "delegate_stats"}, names)
 }
 
 // Clients see only these texts. Without the format, Codex wrote a sentence under

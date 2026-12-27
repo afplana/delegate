@@ -366,6 +366,10 @@ In a JSON config, use absolute paths, because desktop apps don't read your shell
 | `delegate_status` | a run's state or result; `wait_seconds` (up to 50) waits for it; without `run_id`, the running runs |
 | `delegate_cancel` | stop a run and return what it changed so far |
 | `delegate_resume` | answer the question of a `needs_input` run |
+| `delegate_diff` | what a finished run changed, in pages when it is long |
+| `delegate_ask` | a second opinion from another model, in its own worktree; `continue` sends a follow-up |
+| `delegate_review` | record the verdict on a run |
+| `delegate_stats` | compare profiles over the past runs in the allowed repositories |
 | `delegate_profiles` | the profiles you configured, and which are installed |
 
 - Runs stop when the client closes the connection; their changes stay in the worktree

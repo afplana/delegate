@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,9 @@ type Workspace struct {
 	// Dirty is true when the repo had uncommitted or untracked files. In a new
 	// worktree the worker never saw them; in place, Changes includes them.
 	Dirty bool
+	// gitDir is Dir's git directory as the main repo recorded it. A worker can
+	// rewrite Dir's .git file, so that is never followed. Empty in place.
+	gitDir string
 }
 
 // Changes is what a worker changed relative to Workspace.Base.
@@ -91,43 +95,114 @@ func Prepare(ctx context.Context, opts Options) (Workspace, error) {
 	if _, err := git(ctx, root, "worktree", "add", "-b", branch, dir, base); err != nil {
 		return Workspace{}, err
 	}
-	return Workspace{Dir: dir, Branch: branch, Base: base, Dirty: dirty}, nil
+	gitDir, err := worktreeGitDir(ctx, root, dir)
+	if err != nil {
+		return Workspace{}, err
+	}
+	return Workspace{Dir: dir, Branch: branch, Base: base, Dirty: dirty, gitDir: gitDir}, nil
+}
+
+// worktreeGitDir finds the git directory of worktree dir from its main repo's
+// side: the entry whose gitdir file names dir.
+func worktreeGitDir(ctx context.Context, repo, dir string) (string, error) {
+	common, err := CommonDir(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	entries, err := filepath.Glob(filepath.Join(common, "worktrees", "*", "gitdir"))
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		data, err := os.ReadFile(entry) //nolint:gosec // G304: inside the repo's git directory
+		if err != nil {
+			continue
+		}
+		path := strings.TrimSpace(string(data))
+		if !filepath.IsAbs(path) { // worktree.useRelativePaths
+			path = filepath.Join(filepath.Dir(entry), path)
+		}
+		if sameDir(filepath.Dir(path), dir) {
+			return filepath.Dir(entry), nil
+		}
+	}
+	return "", fmt.Errorf("workdir %s is not a worktree of %s: start a new run instead", dir, repo)
+}
+
+func sameDir(a, b string) bool {
+	infoA, errA := os.Stat(a) //nolint:gosec // G703: only compared, never opened
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+}
+
+// ignoreNested keeps git diff from running status inside nested repos, whose
+// config is the worker's. A flag, because .gitmodules overrides the setting.
+const ignoreNested = "--ignore-submodules=dirty"
+
+// git runs git on the workspace after a worker may have changed it.
+func (w Workspace) git(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
+	base := []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.quotePath=false"}
+	if w.gitDir != "" {
+		base = append(base, "--git-dir="+w.gitDir, "--work-tree="+w.Dir)
+	}
+	return gitOutput(ctx, w.Dir, stdin, append(base, args...)...)
 }
 
 // Existing returns the workspace of an earlier run so work can continue in
-// it. Base stays the original one, so Changes covers the whole chain. It
-// fails when dir is gone or no longer has branch checked out.
-func Existing(ctx context.Context, dir, branch, base string) (Workspace, error) {
+// it: dir is a worktree of repo, or repo itself after a run in place. Base
+// stays the original one, so Changes covers the whole chain. It fails when dir
+// is gone or no longer has branch checked out.
+func Existing(ctx context.Context, repo, dir, branch, base string) (Workspace, error) {
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
 		return Workspace{}, fmt.Errorf("workdir %s is gone: start a new run instead", dir)
 	}
-	current, err := git(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD")
+	w := Workspace{Dir: dir, Branch: branch, Base: base}
+	root, err := Root(ctx, repo)
 	if err != nil {
 		return Workspace{}, err
 	}
+	if !sameDir(root, dir) {
+		if w.gitDir, err = worktreeGitDir(ctx, repo, dir); err != nil {
+			return Workspace{}, err
+		}
+	}
+	current, err := w.git(ctx, nil, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil {
+		return Workspace{}, err
+	}
+	current = strings.TrimSpace(current)
 	if current != branch {
 		return Workspace{}, fmt.Errorf("workdir %s is on branch %q, not %q: check %q out again or start a new run", dir, current, branch, branch)
 	}
-	return Workspace{Dir: dir, Branch: branch, Base: base}, nil
+	return w, nil
 }
 
 // Changes lists files that differ from Base, committed or not, including new
 // untracked files, plus git's one-line diffstat. Empty when nothing changed.
 func (w Workspace) Changes(ctx context.Context) (Changes, error) {
-	// Intent-to-add makes untracked files visible to git diff without staging their content.
-	if _, err := git(ctx, w.Dir, "add", "--intent-to-add", "--all"); err != nil {
-		return Changes{}, err
-	}
-	names, err := git(ctx, w.Dir, "diff", "--name-only", w.Base)
+	// Intent-to-add makes untracked files visible to git diff without staging their
+	// content. Not `add --all`: that runs status inside nested repos.
+	untracked, err := w.git(ctx, nil, "ls-files", "-z", "--others", "--exclude-standard")
 	if err != nil {
 		return Changes{}, err
 	}
-	stat, err := git(ctx, w.Dir, "diff", "--shortstat", w.Base)
+	if untracked != "" {
+		_, err := w.git(ctx, strings.NewReader(untracked), "--literal-pathspecs", "add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul")
+		if err != nil {
+			return Changes{}, err
+		}
+	}
+	names, err := w.git(ctx, nil, "diff", ignoreNested, "--name-only", w.Base)
+	if err != nil {
+		return Changes{}, err
+	}
+	stat, err := w.git(ctx, nil, "diff", ignoreNested, "--shortstat", w.Base)
 	if err != nil {
 		return Changes{}, err
 	}
 
+	names, stat = strings.TrimSpace(names), strings.TrimSpace(stat)
 	var files []string
 	if names != "" {
 		files = strings.Split(names, "\n")
@@ -135,10 +210,28 @@ func (w Workspace) Changes(ctx context.Context) (Changes, error) {
 	return Changes{Files: files, Diffstat: stat}, nil
 }
 
-// git runs git in dir and returns its trimmed stdout. On failure the error
-// carries git's stderr, which is where git explains what went wrong.
+// Diff returns the changes since Base as a patch, only those of path if it is
+// not empty. New files are in it once Changes has run. Diff programs set in git
+// config do not run; clean filters, such as Git LFS, do.
+func (w Workspace) Diff(ctx context.Context, path string) (string, error) {
+	args := []string{"diff", ignoreNested, "--no-ext-diff", "--no-textconv", "--no-color", w.Base, "--"}
+	if path != "" {
+		args = append(args, ":(top,literal)"+path)
+	}
+	return w.git(ctx, nil, args...)
+}
+
+// git is gitOutput without the surrounding white space.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := gitOutput(ctx, dir, nil, args...)
+	return strings.TrimSpace(out), err
+}
+
+// gitOutput runs git in dir and returns its stdout. On failure the error
+// carries git's stderr, which is where git explains what went wrong.
+func gitOutput(ctx context.Context, dir string, stdin io.Reader, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...) //nolint:gosec // G204: fixed binary, exec passes args without a shell
+	cmd.Stdin = stdin
 	// Its own process group, so Ctrl-C in a terminal reaches only delegate, which
 	// then still lists the changes of the canceled run.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -152,5 +245,5 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
-	return strings.TrimSpace(string(out)), nil
+	return string(out), nil
 }
