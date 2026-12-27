@@ -108,6 +108,8 @@ Wait for the completion notification, then read the single JSON line:
 | `log_dir` | `prompt.md`, `stdout.log`, `stderr.log`, `result.json` — read only when needed |
 
 - `error`: report the `error` text and stop. Nothing ran or nothing was diffed.
+  Exception: `canceled ...` means someone stopped the run. What the worker had
+  done is in `workdir` and `files_changed`; it is unfinished or unverified.
   Exception: `plan missing sections: ...` is your own plan's fault. Add the
   sections and run again without asking.
   Exception: `... not on PATH; installed profiles: ...` means that CLI isn't

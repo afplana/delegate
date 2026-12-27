@@ -163,6 +163,9 @@ func runSlices(ctx context.Context, m fan.Manifest, contract string, events bool
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
 			case <-ctx.Done():
+			}
+			// Checked here too: select picks at random when both are ready.
+			if ctx.Err() != nil {
 				results[i] = result{
 					RunID: newRunID(time.Now()), Profile: s.Profile, Repo: absPath(s.Repo), Group: m.Group,
 					StartedAt: time.Now().UTC().Format(time.RFC3339), Status: "error",

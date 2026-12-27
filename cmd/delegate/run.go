@@ -147,12 +147,13 @@ func emit(res result, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "delegate: encode result: %v\n", err)
 		return 1
 	}
-	fmt.Fprintln(stdout, string(line))
+	// Saved first: printing to a pipe whose reader is gone ends the process.
 	if res.LogDir != "" {
 		if err := os.WriteFile(filepath.Join(res.LogDir, "result.json"), line, 0o600); err != nil { //nolint:gosec // G703: LogDir is built by delegate from a generated run id
 			fmt.Fprintf(stderr, "delegate: save result: %v\n", err)
 		}
 	}
+	fmt.Fprintln(stdout, string(line))
 	if res.Status != "ok" {
 		return 1
 	}
@@ -238,6 +239,9 @@ func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Write
 		WorktreeRoot: filepath.Join(state, "worktrees"),
 	})
 	if err != nil {
+		if ctx.Err() != nil {
+			err = fmt.Errorf("canceled before the worker started: %w", err)
+		}
 		return fail(err)
 	}
 	res.Workdir, res.Branch, res.Base, res.Dirty = ws.Dir, ws.Branch, ws.Base, ws.Dirty
@@ -339,7 +343,10 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 			}
 		}
 	}
-	if err != nil {
+	// A canceled worker was killed (exec) or gave up its turn (ACP). What it did
+	// is still in the worktree, so report that instead of stopping here.
+	canceled := workerCanceled(ctx, out, err)
+	if err != nil && !canceled {
 		// Keep whatever the worker produced: a failed run is when the logs matter.
 		res.Denied = out.Denied
 		return fail(errors.Join(err, writeRunLogs(logDir, out)))
@@ -348,7 +355,12 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 		return fail(err)
 	}
 
-	changes, err := ws.Changes(ctx)
+	if canceled {
+		fmt.Fprintf(stderr, "delegate: canceled; listing the changes (up to %s)\n", collectGrace)
+	}
+	collectCtx, stopCollect := outlive(ctx, collectGrace)
+	defer stopCollect()
+	changes, err := ws.Changes(collectCtx)
 	if err != nil {
 		return fail(err)
 	}
@@ -365,7 +377,7 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	}
 
 	var checks []runner.VerifyResult
-	if !ex.ask {
+	if !ex.ask && !canceled {
 		checks = runner.Verify(ctx, ws.Dir, ex.verify, profile.Timeout)
 	}
 	logs := make(map[string]string, len(checks))
@@ -407,6 +419,9 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 		res.Kind = "ask"
 		res.Answer = strings.TrimSpace(reply)
 		res.Status = status(out, false)
+		if canceled {
+			res.Status, res.Error = "error", canceledWorker
+		}
 		// Some CLIs exit 0 when they stopped early; the answer is all an ask delivers.
 		if res.Status == "ok" && res.Answer == "" {
 			res.Status = "failed"
@@ -419,8 +434,42 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	question, asked := runner.ExtractQuestion(reply)
 	res.Question = question
 	res.Status = status(out, asked)
+	switch {
+	case canceled:
+		res.Status, res.Error = "error", canceledWorker
+	case res.Status == "ok" && checksCutShort(ctx, checks):
+		// The checks did not all run, so the result must not look verified. Any
+		// other status already tells the planner what to handle first.
+		res.Status, res.Error = "error", "canceled during --verify; the worker had finished"
+	}
 	res.DurationMS = time.Since(start).Milliseconds()
 	return res
+}
+
+const canceledWorker = "canceled before the worker finished"
+
+// collectGrace is how long git may still take to list the changes after a cancel.
+const collectGrace = 30 * time.Second
+
+// outlive returns a context that ends grace after ctx is canceled, not with it.
+func outlive(ctx context.Context, grace time.Duration) (context.Context, context.CancelFunc) {
+	longer, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(grace, cancel) })
+	return longer, func() { stop(); cancel() }
+}
+
+// workerCanceled reports whether a cancel, and not the worker itself, ended it.
+func workerCanceled(ctx context.Context, out runner.Result, err error) bool {
+	return ctx.Err() != nil && !out.TimedOut && (err != nil || out.ExitCode == -1)
+}
+
+// checksCutShort reports whether a cancel stopped a check or kept one from starting.
+func checksCutShort(ctx context.Context, checks []runner.VerifyResult) bool {
+	if ctx.Err() == nil || len(checks) == 0 {
+		return false
+	}
+	last := checks[len(checks)-1]
+	return last.Exit == -1 && !last.TimedOut
 }
 
 // status maps the worker's outcome. A crash or timeout wins over a question:

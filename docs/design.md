@@ -186,7 +186,7 @@ message logged. The worker answered three isolation questions and wrote one file
   The spec also defines `max_tokens`, `max_turn_requests`, `refusal` and `cancelled`;
   none were seen. Planned mapping: `end_turn` → `ok` (then the `<delegate-summary>` /
   `<delegate-question>` blocks decide `needs_input`, as today), `cancelled` after our own
-  `session/cancel` → `timeout`, the other three → `failed`.
+  `session/cancel` → `timeout`, or `error` when the user canceled the run, the other three → `failed`.
 - **Auth.** Not logged in fails as JSON-RPC error `-32000 Authentication required`, not a
   `stopReason`. Before any prompt the adapter already sends
   `auth/status_update {"state":"unauthenticated"}`, and `initialize` offers no
@@ -502,6 +502,14 @@ outside delegate and are not counted.
 - `error` from `Run` = delegate could not do its job (binary missing, bad config, git failure).
   The CLI reports it as `status: error` with an `error` message, so the caller always gets JSON.
 - A worker that runs and exits non-zero is **not** an error: it is a `Result` with `status: failed`.
+- Ctrl-C, SIGTERM and SIGHUP cancel a run: the worker's process group is killed, the
+  result is still saved and printed, and `files_changed` lists what the worker did so
+  far (git gets up to 30 s for that). The status is `error` with
+  `error: "canceled before the worker finished"`. A cancel during `--verify` turns `ok`
+  into `error` ("canceled during --verify; the worker had finished"); `needs_input`,
+  `failed` and `timeout` stay. Checks that never started are listed with exit -1 and
+  `not run: canceled`. SIGHUP stays ignored under `nohup`. SIGKILL cannot be caught, so
+  it leaves the worker running.
 - A worker that exits 0 but writes a non-empty `<delegate-question>` block gets
   `status: needs_input` and `question`. `failed` and `timeout` win over a question
   (the question is still reported).

@@ -195,6 +195,9 @@ func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, st
 			WorktreeRoot: filepath.Join(state, "worktrees"),
 		})
 		if err != nil {
+			if ctx.Err() != nil {
+				err = fmt.Errorf("canceled before the worker started: %w", err)
+			}
 			return fail(err)
 		}
 		res.Dirty = ws.Dirty
