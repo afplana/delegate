@@ -43,9 +43,13 @@ func TestDoctor(t *testing.T) {
 			wantCode: 0,
 			assertOut: func(t *testing.T, lines []string) {
 				require.Len(t, lines, 4)
-				for _, line := range lines {
-					assert.True(t, strings.HasPrefix(line, "ok"), "line %q should start with ok", line)
+				for _, name := range []string{"git", "state dir", "skill"} {
+					assert.True(t, strings.HasPrefix(lineFor(lines, name), "ok"), "%s should be ok", name)
 				}
+				// The CLI is installed, but nobody asked it whether it is logged in.
+				def := lineFor(lines, "default profile")
+				assert.True(t, strings.HasPrefix(def, "WARN"), "got %q", def)
+				assert.Contains(t, def, "login not checked")
 			},
 		},
 		{
@@ -213,4 +217,19 @@ func TestDoctor_ACPLoginCancelled(t *testing.T) {
 	assert.Equal(t, 1, code)
 	assert.Empty(t, stderr.String())
 	assert.Contains(t, stdout.String(), "FAIL  acp login fake:")
+}
+
+// Its login has its own line, so the default profile's line stays ok.
+func TestDoctor_ACPDefaultProfileIsOK(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	acpProfile := acpWorker(t, acptest.Script{AuthState: "authenticated"})["fake"]
+	acpProfile.Name = config.DefaultProfile
+	var stdout, stderr bytes.Buffer
+
+	code := runCommands(t.Context(), []string{"doctor"}, &stdout, &stderr, withProfiles(map[string]runner.Profile{config.DefaultProfile: acpProfile}))
+
+	assert.Equal(t, 0, code)
+	assert.Contains(t, stdout.String(), "ok    default profile: ")
+	assert.NotContains(t, stdout.String(), "login not checked")
 }

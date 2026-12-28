@@ -62,6 +62,7 @@ Every card ends the same way: `make check` green, then a commit.
 | `delegate fan`: one feature across several repos, one worker per repo | ✅ [#39](https://github.com/afplana/delegate/issues/39) (Done 2026-12-18) |
 | `delegate mcp`: delegate as an MCP server | ✅ [#40](https://github.com/afplana/delegate/issues/40) (card 33) (Done 2026-12-27) |
 | `delegate mcp`: long runs as MCP Tasks (blocked on the Go SDK) | ⬜ [#41](https://github.com/afplana/delegate/issues/41) |
+| Login errors: `ask` reports them in `error`, `doctor` says when a login is not checked | ✅ [#61](https://github.com/afplana/delegate/issues/61) (Done 2026-12-28) |
 | Best-of-N: parallel runs, each verified, ranked | ⬜ [#42](https://github.com/afplana/delegate/issues/42) (card 34) |
 | Escalation ladder named by the caller | ⬜ [#43](https://github.com/afplana/delegate/issues/43) (card 35) |
 | `delegate a2a serve`: delegate as an A2A agent | ⬜ [#44](https://github.com/afplana/delegate/issues/44) (card 36) |

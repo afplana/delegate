@@ -39,7 +39,7 @@ delegate clean [--days 7] [--logs] [--yes]                                      
 delegate mcp --root <dir> [--root <dir>]...                                               # #40: MCP server on stdin/stdout
 delegate version                                                                          # v1
 delegate profiles                                                                         # v1: list profiles and whether their binary is on PATH
-delegate doctor                                                                           # check git, state dir, default profile's binary, each ACP profile's login (no prompt sent); WARN on a stale skill
+delegate doctor                                                                           # check git, state dir, default profile's binary, each ACP profile's login (no prompt sent); WARN on an unchecked login or a stale skill
 delegate skill install [--force]                                                          # copy the embedded skill into ~/.claude/skills (copy, never symlink)
 ```
 
@@ -402,9 +402,12 @@ another model and returns its answer in the one-line result: `"kind": "ask"`,
 - **No answer is `failed`.** When the agent ends normally but the reply is empty, the
   status is `failed` and `error` says so, for every profile: some CLIs exit 0 when they
   stopped early (issue #51). Only an empty reply is detected, not an unfinished one
-  ("let me check that..."). A timeout, non-zero exit or other stop reason keeps its own
-  status without `error`. A `run` is not checked: its result is the diff, and `--verify`
-  judges that.
+  ("let me check that..."). A timeout or other stop reason keeps its own status without
+  `error`. A `run` is not checked: its result is the diff, and `--verify` judges that.
+- **A non-zero exit is `failed`, with the message in `error`.** What the CLI printed then
+  is usually why it failed ("Not logged in"), so it never goes in `answer`, where it would
+  read as an opinion (issue #61). If it printed nothing, `error` gives the exit code and
+  points to `log_dir`. `usage` and `stdout.log` are kept.
 - **Policy.** `acp.Policy{Allow: acp.ReadOnlyAllow, Deny: <config deny>, ReadOnly: true}`:
   every edit, delete and move is refused with "read-only: ask does not change
   files"; shell commands must match `ReadOnlyAllow` (git status/diff/log/show,
@@ -571,6 +574,7 @@ outside delegate and are not counted.
 - `error` from `Run` = delegate could not do its job (binary missing, bad config, git failure).
   The CLI reports it as `status: error` with an `error` message, so the caller always gets JSON.
 - A worker that runs and exits non-zero is **not** an error: it is a `Result` with `status: failed`.
+  Only an ask then also sets `error`, to what the CLI printed (see Ask).
 - Ctrl-C, SIGTERM and SIGHUP cancel a run: the worker's process group is killed, the
   result is still saved and printed, and `files_changed` lists what the worker did so
   far (git gets up to 30 s for that). The status is `error` with
