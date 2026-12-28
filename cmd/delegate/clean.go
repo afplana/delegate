@@ -70,7 +70,7 @@ func runClean(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		case !*yes:
 			fmt.Fprintf(stdout, "would remove %s\n", label)
 		default:
-			err := workspace.RemoveStale(ctx, s)
+			err := removeStale(ctx, s)
 			if errors.Is(err, workspace.ErrBranchKept) {
 				fmt.Fprintf(stdout, "removed %s; %v (if its work landed by cherry-pick, `git cherry -v HEAD %s` shows every line with -)\n", label, err, s.Branch)
 				continue
@@ -123,10 +123,23 @@ func worktreeOf(worktrees, runs, id string) string {
 	return filepath.Join(worktrees, id)
 }
 
-// readRecord reads the result.json of run id.
+// removeStale removes the worktree unless a run is working in it.
+func removeStale(ctx context.Context, s workspace.Stale) error {
+	unlock, err := lockWorkdir(s.Dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return workspace.RemoveStale(ctx, s)
+}
+
+// readRecord reads the result.json of run id, else its origin.json.
 func readRecord(runs, id string) (result, error) {
 	var res result
 	data, err := os.ReadFile(filepath.Join(runs, id, "result.json")) //nolint:gosec // G304: id is a directory name delegate listed
+	if errors.Is(err, os.ErrNotExist) {
+		data, err = os.ReadFile(filepath.Join(runs, id, originFileName)) //nolint:gosec // G304: as above
+	}
 	if err != nil {
 		return res, errors.New("its run has no result.json")
 	}

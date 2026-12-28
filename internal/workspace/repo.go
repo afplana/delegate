@@ -48,10 +48,6 @@ func (s Store) worktreeOf(path string) (string, bool) {
 	if s.Worktrees == "" {
 		return "", false
 	}
-	root, err := filepath.EvalSymlinks(s.Worktrees)
-	if err != nil {
-		return "", false
-	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", false
@@ -60,12 +56,24 @@ func (s Store) worktreeOf(path string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	rel, err := filepath.Rel(root, real)
-	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+	// Compared by file, not by name: a disk can ignore upper and lower case.
+	child := real
+	for !sameDir(filepath.Dir(child), s.Worktrees) {
+		if child == filepath.Dir(child) {
+			return "", false
+		}
+		child = filepath.Dir(child)
+	}
+	entries, err := os.ReadDir(s.Worktrees)
+	if err != nil {
 		return "", false
 	}
-	id, _, _ := strings.Cut(rel, string(filepath.Separator))
-	return filepath.Join(s.Worktrees, id), true
+	for _, entry := range entries { // for the run id as delegate spells it
+		if dir := filepath.Join(s.Worktrees, entry.Name()); sameDir(dir, child) {
+			return dir, true
+		}
+	}
+	return child, true // no record will match it, so it is refused
 }
 
 func (s Store) openWorktree(ctx context.Context, dir string) (Repo, error) {
@@ -147,11 +155,7 @@ func belongsTo(gitDir, dir string) bool {
 	if err != nil {
 		return false
 	}
-	path := strings.TrimSpace(string(data))
-	if !filepath.IsAbs(path) { // worktree.useRelativePaths
-		path = filepath.Join(gitDir, path)
-	}
-	return sameDir(filepath.Dir(path), dir)
+	return sameDir(filepath.Dir(resolve(gitDir, strings.TrimSpace(string(data)))), dir)
 }
 
 // checkGitFile returns an error unless dir/.git still names gitDir. delegate
@@ -161,15 +165,24 @@ func checkGitFile(dir, gitDir string) error {
 	if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() && info.Size() < 1<<16 {
 		data, err := os.ReadFile(file) //nolint:gosec // G304: a small regular file, only compared
 		if target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: "); err == nil && ok {
-			if !filepath.IsAbs(target) {
-				target = filepath.Join(dir, target)
-			}
-			if sameDir(target, gitDir) {
+			if sameDir(resolve(dir, target), gitDir) {
 				return nil
 			}
 		}
 	}
 	return fmt.Errorf("%s was changed, so git there could run programs the worker chose: do not run git in it. If you trust the worker, make it a file with this one line again: gitdir: %s", file, gitDir)
+}
+
+// resolve returns path as git reads it in a file in dir: a relative one (see
+// worktree.useRelativePaths) starts at the real dir, not at a symlink to it.
+func resolve(dir, path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	return filepath.Join(dir, path)
 }
 
 func sameDir(a, b string) bool {

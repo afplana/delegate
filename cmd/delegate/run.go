@@ -82,6 +82,9 @@ const (
 	planFileName    = "plan.md"
 	// questionFileName holds an ask's new message; `ask --continue` replays it.
 	questionFileName = "question.md"
+	// originFileName is what clean goes by when delegate was killed before
+	// it could write result.json.
+	originFileName = "origin.json"
 )
 
 // sessionFile is session.json: the ACP session a run's prompt ran in.
@@ -178,13 +181,22 @@ func saveResult(res result) error {
 	return os.Rename(tmp, filepath.Join(res.LogDir, "result.json")) //nolint:gosec // G703: as above
 }
 
+// saveOrigin records where a new worktree came from, before the worker starts.
+func saveOrigin(res result) error {
+	data, err := json.Marshal(result{RunID: res.RunID, Repo: res.Repo, Workdir: res.Workdir, GitDir: res.GitDir})
+	if err != nil {
+		return fmt.Errorf("encode origin: %w", err)
+	}
+	return writeLogs(res.LogDir, map[string]string{originFileName: string(data)})
+}
+
 // execute does one run. Failures of delegate itself become status "error".
 func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Writer) result {
 	ex, failed := prepareRun(ctx, f, cfg, stderr)
 	if failed != nil {
 		return *failed
 	}
-	return work(ctx, ex, stderr)
+	return workAndSave(ctx, ex, stderr)
 }
 
 // prepareRun does everything before the worker starts: it checks the request
@@ -278,6 +290,15 @@ func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Wr
 		return fail(err)
 	}
 	res.Workdir, res.Branch, res.Base, res.GitDir, res.Dirty = ws.Dir, ws.Branch, ws.Base, ws.GitDir, ws.Dirty
+	if err := saveOrigin(res); err != nil {
+		return fail(err)
+	}
+	var unlock func()
+	if f.inPlace && ws.GitDir != "" { // the worktree of an earlier run
+		if unlock, err = lockWorkdir(ws.Dir); err != nil {
+			return fail(err)
+		}
+	}
 
 	prompt := runner.WorkerContract + planText + runner.SummaryInstruction
 	if f.contract != "" {
@@ -294,6 +315,7 @@ func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Wr
 		verify:   f.verify,
 		events:   f.events,
 		policy:   cfg.Permissions,
+		unlock:   unlock,
 	}, nil
 }
 
@@ -319,7 +341,7 @@ type execution struct {
 	// plan scope check, no verify, and the reply goes in Answer.
 	ask      bool
 	question string // the ask's new message (question.md)
-	// unlock releases the workdir of a resumed run; nil for a new worktree.
+	// unlock releases the workdir of an earlier run; nil for a new worktree.
 	unlock func()
 }
 
@@ -344,11 +366,16 @@ func (ex execution) release() {
 // work runs the worker, saves the logs, collects the changes, runs the
 // checks and builds the result.
 func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
+	var ew *eventWriter
 	defer func() {
 		// Whoever reviews this run runs git in the worktree next.
 		if err := ex.ws.CheckGitFile(); err != nil {
 			final.Status = "error"
 			final.Error = strings.TrimPrefix(final.Error+"; "+err.Error(), "; ")
+		}
+		if ew != nil {
+			ew.Emit(acp.Event{Event: acp.EventFinished, Status: final.Status})
+			ew.Close()
 		}
 	}()
 	res, start, logDir, ws, profile, parsed := ex.res, ex.start, ex.res.LogDir, ex.ws, ex.profile, ex.parsed
@@ -369,13 +396,9 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	}
 	task := runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}, Policy: ex.policy, ResumeSessionID: ex.resumeSessionID}
 	if ex.events {
-		ew := newEventWriter(stderr)
+		ew = newEventWriter(stderr)
 		ew.Emit(acp.Event{Event: acp.EventStarted, RunID: res.RunID})
 		task.OnEvent = ew.Emit
-		defer func() {
-			ew.Emit(acp.Event{Event: acp.EventFinished, Status: final.Status})
-			ew.Close()
-		}()
 	}
 	out, err := runner.Run(ctx, profile, task)
 	if task.ResumeSessionID != "" {

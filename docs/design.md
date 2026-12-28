@@ -238,7 +238,7 @@ message logged. The worker answered three isolation questions and wrote one file
   "workdir": "~/.local/state/delegate/worktrees/20261013-142900-ab12cd34",
   "branch": "delegate/20261013-142900-ab12cd34",
   "base": "<commit the worker started from>",
-  "git_dir": "<the worktree's git directory, recorded before the worker ran; absent in place>",
+  "git_dir": "<the worktree's git directory, recorded before the worker ran; absent for --in-place in your own checkout>",
   "dirty": true,
   "files_changed": ["internal/x.go"],
   "out_of_scope": ["only changed files the plan's # Files section does not allow"],
@@ -542,15 +542,18 @@ about one.
 
 **A worker's worktree is not trusted.** A sandboxed worker can still write every file in
 it, and delegate runs git outside that sandbox. So `internal/workspace`:
-- finds the git directory from delegate's own record (`git_dir` in `result.json`, else from
+- finds the git directory from delegate's own record (`git_dir` in `result.json`, or `origin.json`
+  if delegate was killed, else from
   the main repo's side), never through the worktree's `.git` file. A rewritten one could
   show files from any folder, or name a repo whose config runs programs. This also holds
   for `clean`, and for `--repo <workdir>` in a follow-up round (`workspace.Store.Open`);
 - reports a run as `error`, and skips its `--verify`, when the worker changed that file:
   the reviewer runs git there next. Such a worktree is refused as `--repo` and by `resume`
   and `clean`;
+- does not protect `--in-place` in your own checkout: that worker can write your repo's git
+  config, so it is trusted;
 - never runs `git status` inside nested repos, whose config can name programs: diffs use
-  `--ignore-submodules=dirty`, and new files are listed and added by name, because
+  `--ignore-submodules=dirty --submodule=short`, and new files are listed and added by name, because
   `git add --all` does it too. Hooks and `core.fsmonitor` are off. The price: uncommitted
   edits inside a submodule are not listed, only new commits.
 

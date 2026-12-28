@@ -87,9 +87,13 @@ func Prepare(ctx context.Context, opts Options) (Workspace, error) {
 	return Workspace{Dir: dir, Branch: branch, Base: base, Dirty: dirty, GitDir: gitDir}, nil
 }
 
-// ignoreNested keeps git diff from running status inside nested repos, whose
+// ignoreNested keeps git from running status inside nested repos, whose
 // config is the worker's. A flag, because .gitmodules overrides the setting.
 const ignoreNested = "--ignore-submodules=dirty"
+
+// shortNested keeps git diff from running a diff inside them, as the user's
+// diff.submodule setting can ask for.
+const shortNested = "--submodule=short"
 
 // git runs git on the workspace after a worker may have changed it.
 func (w Workspace) git(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
@@ -149,11 +153,11 @@ func (w Workspace) Changes(ctx context.Context) (Changes, error) {
 			return Changes{}, err
 		}
 	}
-	names, err := w.git(ctx, nil, "diff", ignoreNested, "--name-only", w.Base)
+	names, err := w.git(ctx, nil, "diff", ignoreNested, shortNested, "--name-only", w.Base)
 	if err != nil {
 		return Changes{}, err
 	}
-	stat, err := w.git(ctx, nil, "diff", ignoreNested, "--shortstat", w.Base)
+	stat, err := w.git(ctx, nil, "diff", ignoreNested, shortNested, "--shortstat", w.Base)
 	if err != nil {
 		return Changes{}, err
 	}
@@ -170,7 +174,7 @@ func (w Workspace) Changes(ctx context.Context) (Changes, error) {
 // not empty. New files are in it once Changes has run. Diff programs set in git
 // config do not run; clean filters, such as Git LFS, do.
 func (w Workspace) Diff(ctx context.Context, path string) (string, error) {
-	args := []string{"diff", ignoreNested, "--no-ext-diff", "--no-textconv", "--no-color", w.Base, "--"}
+	args := []string{"diff", ignoreNested, shortNested, "--no-ext-diff", "--no-textconv", "--no-color", w.Base, "--"}
 	if path != "" {
 		args = append(args, ":(top,literal)"+path)
 	}

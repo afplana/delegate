@@ -225,6 +225,9 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 		res.Dirty = ws.Dirty
 	}
 	res.Workdir, res.Branch, res.Base, res.GitDir = ws.Dir, ws.Branch, ws.Base, ws.GitDir
+	if err := saveOrigin(res); err != nil {
+		return fail(err)
+	}
 
 	return execution{
 		res:             res,

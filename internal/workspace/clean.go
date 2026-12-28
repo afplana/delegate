@@ -16,10 +16,12 @@ const runIDLayout = "20060102-150405"
 
 // Stale is a leftover worktree from an old run.
 type Stale struct {
-	RunID   string
-	Dir     string
-	Repo    string // source repository; empty when Problem is set
-	Branch  string
+	RunID  string
+	Dir    string
+	Repo   string // source repository; empty when Problem is set
+	Branch string
+	// common is the git directory that lists the worktree and holds the branch.
+	common  string
 	Started time.Time
 	Bytes   int64
 	// Problem says why git cannot remove it; such entries are only reported.
@@ -70,7 +72,7 @@ func (s *Stale) locate(ctx context.Context, store Store) error {
 	if err != nil {
 		return err
 	}
-	s.Repo, s.Branch = filepath.Dir(common), branch
+	s.Repo, s.Branch, s.common = filepath.Dir(common), branch, common
 	return nil
 }
 
@@ -85,10 +87,10 @@ func RemoveStale(ctx context.Context, s Stale) error {
 	if s.Problem != "" {
 		return errors.New(s.Problem)
 	}
-	if _, err := git(ctx, s.Repo, "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "worktree", "remove", s.Dir); err != nil {
+	if _, err := git(ctx, s.Repo, "--git-dir="+s.common, "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "worktree", "remove", s.Dir); err != nil {
 		return fmt.Errorf("kept worktree: %w", err)
 	}
-	if _, err := git(ctx, s.Repo, "branch", "-d", s.Branch); err != nil {
+	if _, err := git(ctx, s.Repo, "--git-dir="+s.common, "branch", "-d", s.Branch); err != nil {
 		// git adds hint lines about -D; the first line says why.
 		reason, _, _ := strings.Cut(err.Error(), "\n")
 		return fmt.Errorf("%w %s: %s", ErrBranchKept, s.Branch, reason)

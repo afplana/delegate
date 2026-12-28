@@ -91,3 +91,64 @@ func TestRun_ReportsAWorkerThatChangedTheGitFile(t *testing.T) {
 	assert.Contains(t, res.FilesChanged, "work.txt")
 	assert.NoFileExists(t, verified, "checks may run git")
 }
+
+// macOS disks ignore case, so the same worktree has many spellings.
+func TestRepoFlag_KnowsAWorktreeByAnySpelling(t *testing.T) {
+	e := newResumeEnv(t)
+	first := e.run(fakeWorker("echo work > work.txt"))
+	require.Equal(t, "ok", first.Status, first.Error)
+	odd := strings.Replace(first.Workdir, "/delegate/worktrees/", "/DELEGATE/Worktrees/", 1)
+	if _, err := os.Stat(odd); err != nil {
+		t.Skip("this disk tells upper from lower case")
+	}
+	marker := plantRepo(t, first.Workdir)
+	e.repo = odd
+
+	res := e.run(fakeWorker("true"))
+
+	assert.NoFileExists(t, marker)
+	assert.Contains(t, res.Error, ".git was changed")
+}
+
+func TestRun_AcceptsRelativeWorktreePathsBehindASymlink(t *testing.T) {
+	e := newResumeEnv(t)
+	real := filepath.Join(t.TempDir(), "a", "b", "c")
+	require.NoError(t, os.MkdirAll(real, 0o700))
+	link := filepath.Join(t.TempDir(), "state")
+	require.NoError(t, os.Symlink(real, link))
+	t.Setenv("XDG_STATE_HOME", link)
+	gittest.Run(t, e.repo, "config", "worktree.useRelativePaths", "true")
+
+	res := e.run(fakeWorker("echo work > work.txt"), "--verify", "true")
+
+	assert.Equal(t, "ok", res.Status, res.Error)
+	assert.Len(t, res.Verify, 1)
+}
+
+func TestRun_TheFinishedEventHasTheFinalStatus(t *testing.T) {
+	e := newResumeEnv(t)
+	task := filepath.Join(t.TempDir(), "plan.md")
+	require.NoError(t, os.WriteFile(task, []byte(validPlan), 0o600))
+	var stdout, stderr bytes.Buffer
+
+	runCommands(t.Context(), []string{"run", "--task", task, "--repo", e.repo, "--profile", "fake", "--events"},
+		&stdout, &stderr, withProfiles(fakeWorker("echo gone > .git")))
+
+	assert.Equal(t, "error", decodeResult(t, &stdout, &stderr).Status)
+	assert.Contains(t, stderr.String(), `"status":"error"`)
+	assert.NotContains(t, stderr.String(), `"status":"ok"`)
+}
+
+// With diff.submodule=diff git runs a second diff inside a nested repo.
+func TestMCP_DiffRunsNothingFromANestedRepo(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	e := newMCPEnv(t, fakeWorker(`git init -q nest && cd nest && echo x > f && git add f && git commit -qm x && git config diff.external "touch `+marker+` #"`))
+	gittest.Run(t, e.repo, "config", "diff.submodule", "diff")
+	done := e.finished(e.start()["run_id"])
+
+	text, isErr := e.text("delegate_diff", map[string]any{"run_id": done["run_id"]})
+
+	assert.False(t, isErr, text)
+	assert.Contains(t, text, "Subproject commit")
+	assert.NoFileExists(t, marker)
+}

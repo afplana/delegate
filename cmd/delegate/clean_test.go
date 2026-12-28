@@ -205,3 +205,44 @@ func TestClean_PreviewLeavesOutLogsItWouldKeep(t *testing.T) {
 	assert.Contains(t, stdout.String(), "would remove 0 run log dir(s)")
 	assert.Contains(t, stdout.String(), "kept   run log "+oldRunID)
 }
+
+func TestClean_KeepsAWorktreeInUse(t *testing.T) {
+	worktree, _ := oldRunState(t)
+	unlock, err := lockWorkdir(worktree) // as resume does
+	require.NoError(t, err)
+	defer unlock()
+	var stdout, stderr bytes.Buffer
+
+	runCommands(t.Context(), []string{"clean", "--yes"}, &stdout, &stderr, withProfiles(nil))
+
+	assert.Contains(t, stdout.String(), "in use by another run")
+	assert.DirExists(t, worktree)
+}
+
+// A delegate that was killed never wrote result.json.
+func TestClean_RemovesTheWorktreeOfAKilledRun(t *testing.T) {
+	e := newResumeEnv(t)
+	run := e.run(fakeWorker("true"))
+	require.NoError(t, os.Remove(filepath.Join(run.LogDir, "result.json")))
+	var stdout, stderr bytes.Buffer
+
+	runCommands(t.Context(), []string{"clean", "--yes", "--days", "-1"}, &stdout, &stderr, withProfiles(nil))
+
+	assert.Contains(t, stdout.String(), "removed worktree "+run.RunID)
+	assert.NoDirExists(t, run.Workdir)
+}
+
+func TestClean_RemovesAWorktreeOfASubmodule(t *testing.T) {
+	e := newResumeEnv(t)
+	super := gittest.InitRepo(t)
+	gittest.Run(t, super, "-c", "protocol.file.allow=always", "submodule", "add", e.repo, "sub")
+	e.repo = filepath.Join(super, "sub")
+	run := e.run(fakeWorker("true"))
+	require.Equal(t, "ok", run.Status, run.Error)
+	var stdout, stderr bytes.Buffer
+
+	runCommands(t.Context(), []string{"clean", "--yes", "--days", "-1"}, &stdout, &stderr, withProfiles(nil))
+
+	assert.NoDirExists(t, run.Workdir, stdout.String())
+	assert.Empty(t, gittest.Run(t, e.repo, "branch", "--list", "delegate/*"))
+}
