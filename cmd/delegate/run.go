@@ -35,7 +35,8 @@ type result struct {
 	Workdir        string         `json:"workdir,omitempty"`
 	Branch         string         `json:"branch,omitempty"`
 	Base           string         `json:"base,omitempty"`
-	Dirty          bool           `json:"dirty,omitempty"` // repo had uncommitted or untracked files at start
+	GitDir         string         `json:"git_dir,omitempty"` // the worktree's git directory, recorded before the worker ran
+	Dirty          bool           `json:"dirty,omitempty"`   // repo had uncommitted or untracked files at start
 	FilesChanged   []string       `json:"files_changed"`
 	OutOfScope     []string       `json:"out_of_scope,omitempty"` // changed files the plan's # Files does not allow
 	Diffstat       string         `json:"diffstat"`
@@ -213,11 +214,15 @@ func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Wr
 	}
 	// The repo's .delegate.yaml may pick the default profile and timeouts,
 	// never what runs (see config.WithRepoFile).
-	root, err := workspace.Root(ctx, f.repo)
+	state, err := stateDir()
 	if err != nil {
 		return fail(err)
 	}
-	cfg, err = cfg.WithRepoFile(filepath.Join(root, ".delegate.yaml"))
+	repo, err := storeIn(state).Open(ctx, f.repo)
+	if err != nil {
+		return fail(err)
+	}
+	cfg, err = cfg.WithRepoFile(filepath.Join(repo.Top, ".delegate.yaml"))
 	if err != nil {
 		return fail(err)
 	}
@@ -253,10 +258,6 @@ func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Wr
 		return fail(fmt.Errorf("plan missing sections: %s", strings.Join(missing, ", ")))
 	}
 
-	state, err := stateDir()
-	if err != nil {
-		return fail(err)
-	}
 	logDir, err := createRunDir(filepath.Join(state, "runs"), res.RunID)
 	if err != nil {
 		res.RunID = "" // no run was created, and the id may belong to another one
@@ -265,7 +266,7 @@ func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Wr
 	res.LogDir = logDir
 
 	ws, err := workspace.Prepare(ctx, workspace.Options{
-		Repo:         f.repo,
+		Repo:         repo,
 		RunID:        res.RunID,
 		InPlace:      f.inPlace,
 		WorktreeRoot: filepath.Join(state, "worktrees"),
@@ -276,7 +277,7 @@ func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Wr
 		}
 		return fail(err)
 	}
-	res.Workdir, res.Branch, res.Base, res.Dirty = ws.Dir, ws.Branch, ws.Base, ws.Dirty
+	res.Workdir, res.Branch, res.Base, res.GitDir, res.Dirty = ws.Dir, ws.Branch, ws.Base, ws.GitDir, ws.Dirty
 
 	prompt := runner.WorkerContract + planText + runner.SummaryInstruction
 	if f.contract != "" {
@@ -343,6 +344,13 @@ func (ex execution) release() {
 // work runs the worker, saves the logs, collects the changes, runs the
 // checks and builds the result.
 func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
+	defer func() {
+		// Whoever reviews this run runs git in the worktree next.
+		if err := ex.ws.CheckGitFile(); err != nil {
+			final.Status = "error"
+			final.Error = strings.TrimPrefix(final.Error+"; "+err.Error(), "; ")
+		}
+	}()
 	res, start, logDir, ws, profile, parsed := ex.res, ex.start, ex.res.LogDir, ex.ws, ex.profile, ex.parsed
 	fail := func(err error) result {
 		res.Status = "error"
@@ -434,7 +442,8 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	}
 
 	var checks []runner.VerifyResult
-	if !ex.ask && !canceled {
+	changedGit := ws.CheckGitFile()
+	if !ex.ask && !canceled && changedGit == nil {
 		checks = runner.Verify(ctx, ws.Dir, ex.verify, profile.Timeout)
 	}
 	logs := make(map[string]string, len(checks))

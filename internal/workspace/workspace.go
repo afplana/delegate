@@ -17,8 +17,7 @@ import (
 
 // Options says where and how to prepare a workspace.
 type Options struct {
-	// Repo is any path inside the git repository to work on.
-	Repo  string
+	Repo  Repo
 	RunID string
 	// InPlace runs in Repo itself instead of a new worktree. Refused on main/master.
 	InPlace bool
@@ -35,26 +34,16 @@ type Workspace struct {
 	// Dirty is true when the repo had uncommitted or untracked files. In a new
 	// worktree the worker never saw them; in place, Changes includes them.
 	Dirty bool
-	// gitDir is Dir's git directory as the main repo recorded it. A worker can
-	// rewrite Dir's .git file, so that is never followed. Empty in place.
-	gitDir string
+	// GitDir is Dir's git directory as the main repo recorded it. A worker can
+	// rewrite Dir's .git file, so that is never followed. Empty in the user's own
+	// checkout.
+	GitDir string
 }
 
 // Changes is what a worker changed relative to Workspace.Base.
 type Changes struct {
 	Files    []string
 	Diffstat string
-}
-
-// Root returns the top-level directory of the git repository containing dir.
-func Root(ctx context.Context, dir string) (string, error) {
-	return git(ctx, dir, "rev-parse", "--show-toplevel")
-}
-
-// CommonDir returns the git directory dir's repository writes to. For a linked
-// worktree or a submodule it is outside the working tree.
-func CommonDir(ctx context.Context, dir string) (string, error) {
-	return git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 }
 
 // cancelGrace is how long a canceled git may take to clean up.
@@ -65,74 +54,37 @@ const cancelGrace = 2 * time.Second
 // Uncommitted changes in the repo are not copied into a new worktree; Dirty
 // says whether there were any.
 func Prepare(ctx context.Context, opts Options) (Workspace, error) {
-	root, err := git(ctx, opts.Repo, "rev-parse", "--show-toplevel")
+	repo := opts.Repo
+	base, err := repo.git(ctx, "rev-parse", "HEAD")
 	if err != nil {
 		return Workspace{}, err
 	}
-	base, err := git(ctx, root, "rev-parse", "HEAD")
+	dirty, err := repo.dirty(ctx)
 	if err != nil {
 		return Workspace{}, err
 	}
-	status, err := git(ctx, root, "status", "--porcelain")
-	if err != nil {
-		return Workspace{}, err
-	}
-	dirty := status != ""
 
 	if opts.InPlace {
-		branch, err := git(ctx, root, "rev-parse", "--abbrev-ref", "HEAD")
+		branch, err := repo.git(ctx, "rev-parse", "--abbrev-ref", "HEAD")
 		if err != nil {
 			return Workspace{}, err
 		}
 		if branch == "main" || branch == "master" {
 			return Workspace{}, fmt.Errorf("refusing to run in place on %q: switch to a feature branch or drop --in-place", branch)
 		}
-		return Workspace{Dir: root, Branch: branch, Base: base, Dirty: dirty}, nil
+		return Workspace{Dir: repo.Top, Branch: branch, Base: base, Dirty: dirty, GitDir: repo.gitDir}, nil
 	}
 
 	branch := "delegate/" + opts.RunID
 	dir := filepath.Join(opts.WorktreeRoot, opts.RunID)
-	if _, err := git(ctx, root, "worktree", "add", "-b", branch, dir, base); err != nil {
+	if _, err := repo.git(ctx, "worktree", "add", "-b", branch, dir, base); err != nil {
 		return Workspace{}, err
 	}
-	gitDir, err := worktreeGitDir(ctx, root, dir)
+	gitDir, err := repo.worktreeGitDir(ctx, dir)
 	if err != nil {
 		return Workspace{}, err
 	}
-	return Workspace{Dir: dir, Branch: branch, Base: base, Dirty: dirty, gitDir: gitDir}, nil
-}
-
-// worktreeGitDir finds the git directory of worktree dir from its main repo's
-// side: the entry whose gitdir file names dir.
-func worktreeGitDir(ctx context.Context, repo, dir string) (string, error) {
-	common, err := CommonDir(ctx, repo)
-	if err != nil {
-		return "", err
-	}
-	entries, err := filepath.Glob(filepath.Join(common, "worktrees", "*", "gitdir"))
-	if err != nil {
-		return "", err
-	}
-	for _, entry := range entries {
-		data, err := os.ReadFile(entry) //nolint:gosec // G304: inside the repo's git directory
-		if err != nil {
-			continue
-		}
-		path := strings.TrimSpace(string(data))
-		if !filepath.IsAbs(path) { // worktree.useRelativePaths
-			path = filepath.Join(filepath.Dir(entry), path)
-		}
-		if sameDir(filepath.Dir(path), dir) {
-			return filepath.Dir(entry), nil
-		}
-	}
-	return "", fmt.Errorf("workdir %s is not a worktree of %s: start a new run instead", dir, repo)
-}
-
-func sameDir(a, b string) bool {
-	infoA, errA := os.Stat(a) //nolint:gosec // G703: only compared, never opened
-	infoB, errB := os.Stat(b)
-	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+	return Workspace{Dir: dir, Branch: branch, Base: base, Dirty: dirty, GitDir: gitDir}, nil
 }
 
 // ignoreNested keeps git diff from running status inside nested repos, whose
@@ -142,8 +94,8 @@ const ignoreNested = "--ignore-submodules=dirty"
 // git runs git on the workspace after a worker may have changed it.
 func (w Workspace) git(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
 	base := []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.quotePath=false"}
-	if w.gitDir != "" {
-		base = append(base, "--git-dir="+w.gitDir, "--work-tree="+w.Dir)
+	if w.GitDir != "" {
+		base = append(base, "--git-dir="+w.GitDir, "--work-tree="+w.Dir)
 	}
 	return gitOutput(ctx, w.Dir, stdin, append(base, args...)...)
 }
@@ -152,20 +104,16 @@ func (w Workspace) git(ctx context.Context, stdin io.Reader, args ...string) (st
 // it: dir is a worktree of repo, or repo itself after a run in place. Base
 // stays the original one, so Changes covers the whole chain. It fails when dir
 // is gone or no longer has branch checked out.
-func Existing(ctx context.Context, repo, dir, branch, base string) (Workspace, error) {
+func Existing(ctx context.Context, repo Repo, dir, branch, base string) (Workspace, error) {
 	info, err := os.Stat(dir)
 	if err != nil || !info.IsDir() {
 		return Workspace{}, fmt.Errorf("workdir %s is gone: start a new run instead", dir)
 	}
 	w := Workspace{Dir: dir, Branch: branch, Base: base}
-	root, err := Root(ctx, repo)
-	if err != nil {
+	if sameDir(repo.Top, dir) {
+		w.GitDir = repo.gitDir
+	} else if w.GitDir, err = repo.worktreeGitDir(ctx, dir); err != nil {
 		return Workspace{}, err
-	}
-	if !sameDir(root, dir) {
-		if w.gitDir, err = worktreeGitDir(ctx, repo, dir); err != nil {
-			return Workspace{}, err
-		}
 	}
 	current, err := w.git(ctx, nil, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
@@ -176,6 +124,14 @@ func Existing(ctx context.Context, repo, dir, branch, base string) (Workspace, e
 		return Workspace{}, fmt.Errorf("workdir %s is on branch %q, not %q: check %q out again or start a new run", dir, current, branch, branch)
 	}
 	return w, nil
+}
+
+// CheckGitFile returns an error if a worker changed the worktree's .git file.
+func (w Workspace) CheckGitFile() error {
+	if w.GitDir == "" {
+		return nil
+	}
+	return checkGitFile(w.Dir, w.GitDir)
 }
 
 // Changes lists files that differ from Base, committed or not, including new

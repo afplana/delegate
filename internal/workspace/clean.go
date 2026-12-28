@@ -26,11 +26,11 @@ type Stale struct {
 	Problem string
 }
 
-// FindStale lists worktrees under root whose run started before cutoff.
-// The start time comes from the run id, falling back to the directory's
-// modification time. A missing root means nothing to clean.
-func FindStale(ctx context.Context, root string, cutoff time.Time) ([]Stale, error) {
-	entries, err := os.ReadDir(root)
+// FindStale lists the worktrees whose run started before cutoff. The start time
+// comes from the run id, falling back to the directory's modification time. A
+// missing Worktrees directory means nothing to clean.
+func (s Store) FindStale(ctx context.Context, cutoff time.Time) ([]Stale, error) {
+	entries, err := os.ReadDir(s.Worktrees)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -42,38 +42,31 @@ func FindStale(ctx context.Context, root string, cutoff time.Time) ([]Stale, err
 		if !entry.IsDir() {
 			continue
 		}
-		dir := filepath.Join(root, entry.Name())
+		dir := filepath.Join(s.Worktrees, entry.Name())
 		started, ok := startTime(entry)
 		if !ok || !started.Before(cutoff) {
 			continue
 		}
-		s := Stale{RunID: entry.Name(), Dir: dir, Started: started, Bytes: dirSize(dir)}
-		if err := s.locate(ctx); err != nil {
-			s.Problem = err.Error()
+		old := Stale{RunID: entry.Name(), Dir: dir, Started: started, Bytes: dirSize(dir)}
+		if err := old.locate(ctx, s); err != nil {
+			old.Problem = err.Error()
 		}
-		stale = append(stale, s)
+		stale = append(stale, old)
 	}
 	return stale, nil
 }
 
-// locate fills in the source repo and branch from git's own records.
-func (s *Stale) locate(ctx context.Context) error {
-	// A worktree has a .git file; without one, git would walk up to some
-	// unrelated parent repository.
-	pointer, err := os.ReadFile(filepath.Join(s.Dir, ".git"))
+// locate fills in the source repo and branch.
+func (s *Stale) locate(ctx context.Context, store Store) error {
+	repo, err := store.openWorktree(ctx, s.Dir)
 	if err != nil {
-		return errors.New("not a git worktree (no .git); remove it by hand if unwanted")
+		return err
 	}
-	if gitdir, ok := strings.CutPrefix(strings.TrimSpace(string(pointer)), "gitdir: "); ok {
-		if _, err := os.Stat(gitdir); err != nil { //nolint:gosec // G703: existence check only; nothing is read or written there
-			return fmt.Errorf("its source repo is gone (%s); remove it by hand if unwanted", gitdir)
-		}
-	}
-	common, err := git(ctx, s.Dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	common, err := repo.CommonDir(ctx)
 	if err != nil {
-		return fmt.Errorf("source repo not found: %w", err)
+		return err
 	}
-	branch, err := git(ctx, s.Dir, "rev-parse", "--abbrev-ref", "HEAD")
+	branch, err := repo.git(ctx, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
 		return err
 	}
@@ -92,7 +85,7 @@ func RemoveStale(ctx context.Context, s Stale) error {
 	if s.Problem != "" {
 		return errors.New(s.Problem)
 	}
-	if _, err := git(ctx, s.Repo, "worktree", "remove", s.Dir); err != nil {
+	if _, err := git(ctx, s.Repo, "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "worktree", "remove", s.Dir); err != nil {
 		return fmt.Errorf("kept worktree: %w", err)
 	}
 	if _, err := git(ctx, s.Repo, "branch", "-d", s.Branch); err != nil {

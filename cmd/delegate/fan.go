@@ -16,7 +16,6 @@ import (
 	"github.com/afplana/delegate/internal/config"
 	"github.com/afplana/delegate/internal/fan"
 	"github.com/afplana/delegate/internal/plan"
-	"github.com/afplana/delegate/internal/workspace"
 )
 
 // groupResult is the one JSON line `delegate fan` prints and saves as
@@ -115,6 +114,11 @@ func runFan(ctx context.Context, args []string, stdout, stderr io.Writer, cfg co
 // plan has its sections, its profile exists and its CLI is installed, and its
 // repo is a git repo. Problems of all slices are reported together.
 func precheck(ctx context.Context, m fan.Manifest, cfg config.Config) error {
+	state, err := stateDir()
+	if err != nil {
+		return err
+	}
+	store := storeIn(state)
 	var errs []error
 	for i, s := range m.Slices {
 		bad := func(format string, a ...any) {
@@ -125,12 +129,12 @@ func precheck(ctx context.Context, m fan.Manifest, cfg config.Config) error {
 				bad("plan missing sections: %s", strings.Join(missing, ", "))
 			}
 		}
-		root, err := workspace.Root(ctx, s.Repo)
+		repo, err := store.Open(ctx, s.Repo)
 		if err != nil {
 			bad("%v", err)
 			continue
 		}
-		repoCfg, err := cfg.WithRepoFile(filepath.Join(root, ".delegate.yaml"))
+		repoCfg, err := cfg.WithRepoFile(filepath.Join(repo.Top, ".delegate.yaml"))
 		if err != nil {
 			bad("%v", err)
 			continue

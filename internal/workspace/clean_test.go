@@ -20,18 +20,31 @@ func prepareOld(t *testing.T) (repo, root string, ws workspace.Workspace) {
 	t.Helper()
 	repo = gittest.InitRepo(t)
 	root = t.TempDir()
-	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: repo, RunID: oldRun, WorktreeRoot: root})
+	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: oldRun, WorktreeRoot: root})
 	require.NoError(t, err)
 	return repo, root, ws
+}
+
+// open opens a repo that is not a worker's worktree.
+func open(t *testing.T, path string) workspace.Repo {
+	t.Helper()
+	repo, err := workspace.Store{}.Open(t.Context(), path)
+	require.NoError(t, err)
+	return repo
+}
+
+// always is an Origin that knows one repo.
+func always(repo string) func(string) (workspace.Origin, error) {
+	return func(string) (workspace.Origin, error) { return workspace.Origin{Repo: repo}, nil }
 }
 
 func TestFindStale_ListsOnlyWorktreesOlderThanTheCutoff(t *testing.T) {
 	repo, root, ws := prepareOld(t)
 	recent := time.Now().UTC().Format("20060102-150405") + "-bbbb"
-	_, err := workspace.Prepare(t.Context(), workspace.Options{Repo: repo, RunID: recent, WorktreeRoot: root})
+	_, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: recent, WorktreeRoot: root})
 	require.NoError(t, err)
 
-	stale, err := workspace.FindStale(t.Context(), root, time.Now().Add(-7*24*time.Hour))
+	stale, err := workspace.Store{Worktrees: root, Origin: always(repo)}.FindStale(t.Context(), time.Now().Add(-7*24*time.Hour))
 
 	require.NoError(t, err)
 	require.Len(t, stale, 1)
@@ -45,18 +58,17 @@ func TestFindStale_ListsOnlyWorktreesOlderThanTheCutoff(t *testing.T) {
 }
 
 func TestFindStale_MissingRootIsEmpty(t *testing.T) {
-	stale, err := workspace.FindStale(t.Context(), filepath.Join(t.TempDir(), "nope"), time.Now())
+	stale, err := workspace.Store{Worktrees: filepath.Join(t.TempDir(), "nope"), Origin: always("/nowhere")}.FindStale(t.Context(), time.Now())
 
 	require.NoError(t, err)
 	assert.Empty(t, stale)
 }
 
 func TestFindStale_ReportsAnOrphanInsteadOfGuessing(t *testing.T) {
-	// A worktree whose source repo is gone cannot be removed through git.
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, oldRun), 0o700))
 
-	stale, err := workspace.FindStale(t.Context(), root, time.Now())
+	stale, err := workspace.Store{Worktrees: root, Origin: always(gittest.InitRepo(t))}.FindStale(t.Context(), time.Now())
 
 	require.NoError(t, err)
 	require.Len(t, stale, 1)
@@ -64,22 +76,19 @@ func TestFindStale_ReportsAnOrphanInsteadOfGuessing(t *testing.T) {
 }
 
 func TestFindStale_ReportsAWorktreeWhoseRepoIsGone(t *testing.T) {
-	// Seen for real: the .git file points at a gitdir that no longer exists.
 	root := t.TempDir()
-	dir := filepath.Join(root, oldRun)
-	require.NoError(t, os.MkdirAll(dir, 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /nowhere/.git/worktrees/x\n"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(root, oldRun), 0o700))
 
-	stale, err := workspace.FindStale(t.Context(), root, time.Now())
+	stale, err := workspace.Store{Worktrees: root, Origin: always("/nowhere")}.FindStale(t.Context(), time.Now())
 
 	require.NoError(t, err)
 	require.Len(t, stale, 1)
-	assert.Equal(t, "its source repo is gone (/nowhere/.git/worktrees/x); remove it by hand if unwanted", stale[0].Problem)
+	assert.Equal(t, "the repo or checkout its run started on is gone (/nowhere); if unwanted, remove it with `git -C <its repo> worktree remove "+filepath.Join(root, oldRun)+"`", stale[0].Problem)
 }
 
 func TestRemoveStale_RemovesWorktreeAndMergedBranch(t *testing.T) {
 	repo, root, _ := prepareOld(t)
-	stale, err := workspace.FindStale(t.Context(), root, time.Now())
+	stale, err := workspace.Store{Worktrees: root, Origin: always(repo)}.FindStale(t.Context(), time.Now())
 	require.NoError(t, err)
 	require.Len(t, stale, 1)
 
@@ -90,9 +99,9 @@ func TestRemoveStale_RemovesWorktreeAndMergedBranch(t *testing.T) {
 }
 
 func TestRemoveStale_KeepsUncommittedWork(t *testing.T) {
-	_, root, ws := prepareOld(t)
+	repo, root, ws := prepareOld(t)
 	require.NoError(t, os.WriteFile(filepath.Join(ws.Dir, "README.md"), []byte("worker edit\n"), 0o600))
-	stale, err := workspace.FindStale(t.Context(), root, time.Now())
+	stale, err := workspace.Store{Worktrees: root, Origin: always(repo)}.FindStale(t.Context(), time.Now())
 	require.NoError(t, err)
 
 	err = workspace.RemoveStale(t.Context(), stale[0])
@@ -107,7 +116,7 @@ func TestRemoveStale_KeepsAnUnmergedBranch(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(ws.Dir, "new.txt"), []byte("x\n"), 0o600))
 	gittest.Run(t, ws.Dir, "add", "new.txt")
 	gittest.Run(t, ws.Dir, "commit", "--message", "worker commit")
-	stale, err := workspace.FindStale(t.Context(), root, time.Now())
+	stale, err := workspace.Store{Worktrees: root, Origin: always(repo)}.FindStale(t.Context(), time.Now())
 	require.NoError(t, err)
 
 	err = workspace.RemoveStale(t.Context(), stale[0])

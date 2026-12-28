@@ -122,17 +122,18 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 
 	var (
 		profile         runner.Profile
+		repo            workspace.Repo
 		ws              workspace.Workspace
 		prompt          string
 		resumeSessionID string
 		fallbackPrompt  string
 	)
 	if f.continueID == "" {
-		root, err := workspace.Root(ctx, f.repo)
+		repo, err = storeIn(state).Open(ctx, f.repo)
 		if err != nil {
 			return fail(err)
 		}
-		cfg, err = cfg.WithRepoFile(filepath.Join(root, ".delegate.yaml"))
+		cfg, err = cfg.WithRepoFile(filepath.Join(repo.Top, ".delegate.yaml"))
 		if err != nil {
 			return fail(err)
 		}
@@ -158,11 +159,11 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 			return fail(err)
 		}
 		res.Profile, res.Repo = orig.Profile, orig.Repo
-		root, err := workspace.Root(ctx, orig.Repo)
+		repo, err = storeIn(state).Open(ctx, orig.Repo)
 		if err != nil {
 			return fail(fmt.Errorf("repo %s of run %s: %w", orig.Repo, f.continueID, err))
 		}
-		cfg, err = cfg.WithRepoFile(filepath.Join(root, ".delegate.yaml"))
+		cfg, err = cfg.WithRepoFile(filepath.Join(repo.Top, ".delegate.yaml"))
 		if err != nil {
 			return fail(err)
 		}
@@ -174,8 +175,11 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 		if _, err := exec.LookPath(profile.Command); err != nil {
 			return fail(fmt.Errorf("profile %q: command %q not on PATH: install it and continue again (ask never switches profile)", profile.Name, profile.Command))
 		}
-		ws, err = workspace.Existing(ctx, orig.Repo, orig.Workdir, orig.Branch, orig.Base)
+		ws, err = workspace.Existing(ctx, repo, orig.Workdir, orig.Branch, orig.Base)
 		if err != nil {
+			return fail(err)
+		}
+		if err := ws.CheckGitFile(); err != nil {
 			return fail(err)
 		}
 		unlock, err = lockWorkdir(ws.Dir)
@@ -208,7 +212,7 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 		// Always a new worktree, never in place: an exec profile can write, and
 		// the worktree keeps the user's repo safe.
 		ws, err = workspace.Prepare(ctx, workspace.Options{
-			Repo:         f.repo,
+			Repo:         repo,
 			RunID:        res.RunID,
 			WorktreeRoot: filepath.Join(state, "worktrees"),
 		})
@@ -220,7 +224,7 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 		}
 		res.Dirty = ws.Dirty
 	}
-	res.Workdir, res.Branch, res.Base = ws.Dir, ws.Branch, ws.Base
+	res.Workdir, res.Branch, res.Base, res.GitDir = ws.Dir, ws.Branch, ws.Base, ws.GitDir
 
 	return execution{
 		res:             res,

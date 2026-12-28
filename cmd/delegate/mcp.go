@@ -20,7 +20,6 @@ import (
 
 	"github.com/afplana/delegate/internal/config"
 	"github.com/afplana/delegate/internal/history"
-	"github.com/afplana/delegate/internal/workspace"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -474,15 +473,16 @@ func (s *mcpServer) checkRepo(ctx context.Context, repo string) (string, error) 
 	if err := check(repo); err != nil {
 		return "", err
 	}
-	top, err := workspace.Root(ctx, repo)
+	found, err := storeIn(s.state).Open(ctx, repo)
 	if err != nil {
 		return "", err
 	}
+	top := found.Top
 	if err := check(top); err != nil {
 		return "", err
 	}
 	// The branch and the worktree are created there, and its hooks run.
-	gitDir, err := workspace.CommonDir(ctx, top)
+	gitDir, err := found.CommonDir(ctx)
 	if err != nil {
 		return "", err
 	}

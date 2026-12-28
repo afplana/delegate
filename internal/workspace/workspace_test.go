@@ -17,7 +17,7 @@ func TestPrepare_CreatesWorktreeOnOwnBranch(t *testing.T) {
 	repo := gittest.InitRepo(t)
 	root := t.TempDir()
 
-	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: repo, RunID: "run1", WorktreeRoot: root})
+	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: "run1", WorktreeRoot: root})
 
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(root, "run1"), ws.Dir)
@@ -29,7 +29,7 @@ func TestPrepare_CreatesWorktreeOnOwnBranch(t *testing.T) {
 
 func TestChanges_ReportsEditedAndNewFiles(t *testing.T) {
 	repo := gittest.InitRepo(t)
-	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: repo, RunID: "run1", WorktreeRoot: t.TempDir()})
+	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: "run1", WorktreeRoot: t.TempDir()})
 	require.NoError(t, err)
 
 	// What a worker does: edit a tracked file and create an untracked one.
@@ -45,7 +45,7 @@ func TestChanges_ReportsEditedAndNewFiles(t *testing.T) {
 
 func TestChanges_IncludesWorkTheWorkerCommitted(t *testing.T) {
 	repo := gittest.InitRepo(t)
-	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: repo, RunID: "run1", WorktreeRoot: t.TempDir()})
+	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: "run1", WorktreeRoot: t.TempDir()})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(ws.Dir, "done.go"), []byte("package x\n"), 0o600))
 	gittest.Run(t, ws.Dir, "add", "done.go")
@@ -59,7 +59,7 @@ func TestChanges_IncludesWorkTheWorkerCommitted(t *testing.T) {
 
 func TestChanges_NothingChanged(t *testing.T) {
 	repo := gittest.InitRepo(t)
-	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: repo, RunID: "run1", WorktreeRoot: t.TempDir()})
+	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: "run1", WorktreeRoot: t.TempDir()})
 	require.NoError(t, err)
 
 	changes, err := ws.Changes(t.Context())
@@ -73,7 +73,7 @@ func TestPrepare_InPlaceUsesRepoOnFeatureBranch(t *testing.T) {
 	repo := gittest.InitRepo(t)
 	gittest.Run(t, repo, "switch", "--create", "feature/x")
 
-	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: repo, RunID: "run1", InPlace: true})
+	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: "run1", InPlace: true})
 
 	require.NoError(t, err)
 	assert.Equal(t, repo, ws.Dir)
@@ -83,13 +83,13 @@ func TestPrepare_InPlaceUsesRepoOnFeatureBranch(t *testing.T) {
 func TestPrepare_InPlaceRefusesMainBranch(t *testing.T) {
 	repo := gittest.InitRepo(t)
 
-	_, err := workspace.Prepare(t.Context(), workspace.Options{Repo: repo, RunID: "run1", InPlace: true})
+	_, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: "run1", InPlace: true})
 
 	assert.ErrorContains(t, err, `refusing to run in place on "main"`)
 }
 
-func TestPrepare_FailsOutsideGitRepo(t *testing.T) {
-	_, err := workspace.Prepare(t.Context(), workspace.Options{Repo: t.TempDir(), RunID: "run1", WorktreeRoot: t.TempDir()})
+func TestOpen_FailsOutsideGitRepo(t *testing.T) {
+	_, err := workspace.Store{}.Open(t.Context(), t.TempDir())
 
 	assert.ErrorContains(t, err, "not a git repository")
 }
@@ -122,7 +122,7 @@ func TestPrepare_ReportsWhetherTheRepoHadUncommittedWork(t *testing.T) {
 			repo := gittest.InitRepo(t)
 			tt.dirty(t, repo)
 
-			ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: repo, RunID: "run1", WorktreeRoot: t.TempDir()})
+			ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: "run1", WorktreeRoot: t.TempDir()})
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, ws.Dirty)
@@ -132,11 +132,11 @@ func TestPrepare_ReportsWhetherTheRepoHadUncommittedWork(t *testing.T) {
 
 func TestExisting_KeepsTheOriginalBaseSoChangesCoverTheChain(t *testing.T) {
 	repo := gittest.InitRepo(t)
-	first, err := workspace.Prepare(t.Context(), workspace.Options{Repo: repo, RunID: "run1", WorktreeRoot: t.TempDir()})
+	first, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: "run1", WorktreeRoot: t.TempDir()})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(first.Dir, "a.txt"), []byte("a"), 0o600))
 
-	ws, err := workspace.Existing(t.Context(), repo, first.Dir, first.Branch, first.Base)
+	ws, err := workspace.Existing(t.Context(), open(t, repo), first.Dir, first.Branch, first.Base)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(ws.Dir, "b.txt"), []byte("b"), 0o600))
 	changes, err := ws.Changes(t.Context())
@@ -149,15 +149,15 @@ func TestExisting_KeepsTheOriginalBaseSoChangesCoverTheChain(t *testing.T) {
 
 func TestExisting_Refuses(t *testing.T) {
 	repo := gittest.InitRepo(t)
-	first, err := workspace.Prepare(t.Context(), workspace.Options{Repo: repo, RunID: "run1", WorktreeRoot: t.TempDir()})
+	first, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: "run1", WorktreeRoot: t.TempDir()})
 	require.NoError(t, err)
 
-	_, err = workspace.Existing(t.Context(), repo, filepath.Join(t.TempDir(), "gone"), first.Branch, first.Base)
+	_, err = workspace.Existing(t.Context(), open(t, repo), filepath.Join(t.TempDir(), "gone"), first.Branch, first.Base)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "is gone")
 
 	gittest.Run(t, first.Dir, "checkout", "-b", "other")
-	_, err = workspace.Existing(t.Context(), repo, first.Dir, first.Branch, first.Base)
+	_, err = workspace.Existing(t.Context(), open(t, repo), first.Dir, first.Branch, first.Base)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `is on branch "other"`)
 }

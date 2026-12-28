@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -21,12 +22,16 @@ func oldRunState(t *testing.T) (worktree, logDir string) {
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
 	root := filepath.Join(state, "delegate")
+	repo := gittest.InitRepo(t)
+	opened, err := workspace.Store{}.Open(t.Context(), repo)
+	require.NoError(t, err)
 	ws, err := workspace.Prepare(t.Context(), workspace.Options{
-		Repo: gittest.InitRepo(t), RunID: oldRunID, WorktreeRoot: filepath.Join(root, "worktrees"),
+		Repo: opened, RunID: oldRunID, WorktreeRoot: filepath.Join(root, "worktrees"),
 	})
 	require.NoError(t, err)
 	logDir = filepath.Join(root, "runs", oldRunID)
 	require.NoError(t, os.MkdirAll(logDir, 0o700))
+	require.NoError(t, saveResult(result{RunID: oldRunID, Repo: repo, Status: "ok", LogDir: logDir, Workdir: ws.Dir, GitDir: ws.GitDir}))
 	return ws.Dir, logDir
 }
 
@@ -95,4 +100,108 @@ func TestClean_RecentRunsAreLeftAlone(t *testing.T) {
 	require.Equal(t, 0, code)
 	assert.Contains(t, stdout.String(), "nothing to clean")
 	assert.DirExists(t, worktree)
+}
+
+// A worker can rewrite its worktree's .git file to name a repo whose config
+// runs a program. clean must go by delegate's own record of the repo.
+func TestClean_RunsNothingFromARepoTheWorkerNamed(t *testing.T) {
+	worktree, logDir := oldRunState(t)
+	marker := plantRepo(t, worktree)
+	var stdout, stderr bytes.Buffer
+
+	code := runCommands(t.Context(), []string{"clean", "--yes"}, &stdout, &stderr, withProfiles(nil))
+
+	require.Equal(t, 0, code)
+	assert.NoFileExists(t, marker)
+	assert.Contains(t, stdout.String(), "skip   worktree "+oldRunID)
+	assert.Contains(t, stdout.String(), ".git was changed")
+	assert.DirExists(t, worktree)
+
+	// The same for a record from before git_dir existed.
+	var res result
+	path := filepath.Join(logDir, "result.json")
+	require.NoError(t, json.Unmarshal([]byte(readFile(t, path)), &res))
+	require.NotEmpty(t, res.GitDir)
+	res.GitDir = ""
+	require.NoError(t, saveResult(res))
+	runCommands(t.Context(), []string{"clean", "--yes"}, &stdout, &stderr, withProfiles(nil))
+	assert.NoFileExists(t, marker)
+	assert.DirExists(t, worktree)
+}
+
+func TestClean_SkipsAWorktreeWithoutARunRecord(t *testing.T) {
+	worktree, logDir := oldRunState(t)
+	require.NoError(t, os.Remove(filepath.Join(logDir, "result.json")))
+	var stdout, stderr bytes.Buffer
+
+	code := runCommands(t.Context(), []string{"clean", "--yes"}, &stdout, &stderr, withProfiles(nil))
+
+	require.Equal(t, 0, code)
+	assert.Contains(t, stdout.String(), "skip   worktree "+oldRunID+": no record of its repo")
+	assert.DirExists(t, worktree)
+}
+
+func TestClean_KeepsTheRecordOfAWorktreeItKept(t *testing.T) {
+	worktree, logDir := oldRunState(t)
+	require.NoError(t, os.WriteFile(filepath.Join(worktree, "README.md"), []byte("worker edit\n"), 0o600))
+	var stdout, stderr bytes.Buffer
+
+	code := runCommands(t.Context(), []string{"clean", "--yes", "--logs"}, &stdout, &stderr, withProfiles(nil))
+
+	require.Equal(t, 0, code)
+	assert.DirExists(t, worktree)
+	assert.DirExists(t, logDir, "a later clean needs it to find the repo")
+	assert.Contains(t, stdout.String(), "kept   run log "+oldRunID)
+}
+
+// Seen for real: reviews ran on a temporary checkout that was deleted later.
+func TestClean_FindsTheRepoWhenTheCheckoutItRanOnIsGone(t *testing.T) {
+	e := newResumeEnv(t)
+	checkout := filepath.Join(t.TempDir(), "checkout")
+	gittest.Run(t, e.repo, "worktree", "add", "-b", "review", checkout)
+	main := e.repo
+	e.repo = checkout
+	run := e.run(fakeWorker("true"))
+	require.Equal(t, "ok", run.Status, run.Error)
+	gittest.Run(t, main, "worktree", "remove", checkout)
+	var stdout, stderr bytes.Buffer
+
+	code := runCommands(t.Context(), []string{"clean", "--yes", "--days", "-1"}, &stdout, &stderr, withProfiles(nil))
+
+	require.Equal(t, 0, code)
+	assert.Contains(t, stdout.String(), "removed worktree "+run.RunID)
+	assert.NoDirExists(t, run.Workdir)
+	assert.Empty(t, gittest.Run(t, main, "branch", "--list", "delegate/*"))
+}
+
+// Without the resume's log, its question would look unanswered and could be
+// resumed again on top of the finished work.
+func TestClean_KeepsTheWholeChainOfAWorktreeItKept(t *testing.T) {
+	e := newResumeEnv(t)
+	asked := e.run(fakeWorker(`printf '` + askColour + `'`))
+	_, resumed, _ := e.resume(fakeWorker("touch work.txt"), asked.RunID, "--answer", "blue")
+	require.Equal(t, "ok", resumed.Status, resumed.Error)
+	var stdout, stderr bytes.Buffer
+
+	runCommands(t.Context(), []string{"clean", "--yes", "--logs", "--days", "-1"}, &stdout, &stderr, withProfiles(nil))
+
+	assert.DirExists(t, asked.Workdir)
+	assert.DirExists(t, asked.LogDir)
+	assert.DirExists(t, resumed.LogDir)
+	_, again, _ := e.resume(fakeWorker("true"), asked.RunID, "--answer", "red")
+	assert.Contains(t, again.Error, "already resumed")
+}
+
+func TestClean_PreviewLeavesOutLogsItWouldKeep(t *testing.T) {
+	_, logDir := oldRunState(t)
+	var res result
+	require.NoError(t, json.Unmarshal([]byte(readFile(t, filepath.Join(logDir, "result.json"))), &res))
+	res.GitDir, res.Repo = "", "/nowhere" // clean will skip its worktree
+	require.NoError(t, saveResult(res))
+	var stdout, stderr bytes.Buffer
+
+	runCommands(t.Context(), []string{"clean", "--logs"}, &stdout, &stderr, withProfiles(nil))
+
+	assert.Contains(t, stdout.String(), "would remove 0 run log dir(s)")
+	assert.Contains(t, stdout.String(), "kept   run log "+oldRunID)
 }
