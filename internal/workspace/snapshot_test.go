@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/afplana/delegate/internal/gittest"
 	"github.com/afplana/delegate/internal/workspace"
@@ -168,4 +169,27 @@ func TestSnapshot_LeavesNestedReposOutAndRunsNothingInThem(t *testing.T) {
 	assert.NoFileExists(t, marker)
 	assert.FileExists(t, filepath.Join(ws.Dir, "draft.txt"))
 	assert.NoFileExists(t, filepath.Join(ws.Dir, "nested", "a.txt"))
+}
+
+func TestSnapshot_RemoveStaleKeepsWhatSomeoneStagedInTheCopy(t *testing.T) {
+	repo, root := gittest.InitRepo(t), t.TempDir()
+	write(t, repo, "draft.txt", "draft\n")
+	const id = "20200101-000000-aaaa"
+	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: id, WorktreeRoot: root, IncludeDirty: true})
+	require.NoError(t, err)
+	require.NoError(t, ws.LoadSnapshot(t.Context()))
+	write(t, ws.Dir, "draft.txt", "only staged\n")
+	gittest.Run(t, ws.Dir, "add", "draft.txt")
+	write(t, ws.Dir, "draft.txt", "draft\n") // the file itself is as it was
+	store := workspace.Store{Worktrees: root, Origin: func(string) (workspace.Origin, error) {
+		return workspace.Origin{Repo: repo, GitDir: ws.GitDir, Snapshot: ws.Snapshot}, nil
+	}}
+	stale, err := store.FindStale(t.Context(), time.Now())
+	require.NoError(t, err)
+	require.Len(t, stale, 1)
+
+	err = workspace.RemoveStale(t.Context(), stale[0])
+
+	require.ErrorContains(t, err, "kept worktree")
+	assert.Equal(t, "only staged\n", gittest.Run(t, ws.Dir, "show", ":draft.txt"))
 }

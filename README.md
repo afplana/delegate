@@ -307,7 +307,8 @@ says so on stderr and sets `"dirty": true`. If the question is about them, add
 see what is new with `git diff HEAD`. Your checkout and staging area don't change.
 
 - Untracked files go to the model too, unless git ignores them. Check `git status` for secrets.
-- Files inside submodules and nested repos are not copied.
+- Files inside submodules and nested repos are not copied, and files you marked
+  `assume-unchanged` or `skip-worktree` are copied as git last recorded them.
 - The result has `snapshot`, the git tree of the copy, and `files_changed` has only what the
   reviewer changed. `clean` removes the copy, unless something in it changed.
 
@@ -422,6 +423,8 @@ minutes by default. Custom profiles: see the config file above.
 - `--in-place` works in your checkout instead (refused on `main`/`master`). Use it only with a
   worker you trust: it can change your repo's git config, which can name programs to run.
 - No progress output while the worker runs.
+- If your git config has a filter whose command is a script inside the repo, delegate runs the
+  worker's version of that script, outside its sandbox. Keep such scripts outside the repo.
 - Uncommitted edits inside a submodule are not listed in `files_changed` or the diff: looking
   for them would run programs that the submodule's git config names. New commits in it are listed.
 - `--verify` commands run with your rights, outside the worker's sandbox, and usually run code

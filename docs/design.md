@@ -422,7 +422,8 @@ another model and returns its answer in the one-line result: `"kind": "ask"`,
   no commit that could be pushed by accident. The tree id is `snapshot` in the result;
   `files_changed` and `delegate_diff` compare with it instead of `base`. Before `clean`
   removes such a worktree it takes the copy out again, but only if nothing differs from
-  `snapshot`. Otherwise git refuses to remove the worktree, as for any other change. The
+  `snapshot`, staged or not, and with a `read-tree -m` that refuses to overwrite a file saved in
+  that moment. Otherwise git refuses to remove the worktree, as for any other change. The
   copied contents stay in the repo's object store until `git gc` drops them.
 - **No answer is `failed`.** When the agent ends normally but the reply is empty, the
   status is `failed` and `error` says so, for every profile: some CLIs exit 0 when they
@@ -590,6 +591,9 @@ between `clean`'s check and `git worktree remove`, which reads that file itself.
 Clean filters from the user's own git config, such as Git LFS, still run. A worker that
 can write outside its worktree can change that config; delegate does not protect against
 it.
+A filter whose command is a file in the repo (`filter.x.clean = ./clean.sh`) runs the
+worker's version of that file, outside its sandbox, when delegate lists the changes. Use
+filter commands from outside the repo.
 
 **Workdir lock.** Every run and ask holds a non-blocking `flock` on its worktree until
 the result is saved, so two processes never work in it at once and `clean` keeps it. This

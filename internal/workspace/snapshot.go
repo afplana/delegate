@@ -79,7 +79,8 @@ func (w Workspace) LoadSnapshot(ctx context.Context) error {
 }
 
 // dropSnapshot takes the files of Snapshot out of the worktree again, so that git
-// agrees to remove it. It does nothing if anything there changed since.
+// agrees to remove it. It does nothing if anything there changed since, staged
+// or not.
 func (w Workspace) dropSnapshot(ctx context.Context) error {
 	if w.Snapshot == "" {
 		return nil
@@ -88,7 +89,16 @@ func (w Workspace) dropSnapshot(ctx context.Context) error {
 	if err != nil || len(changes.Files) > 0 {
 		return err
 	}
-	_, err = w.git(ctx, nil, "read-tree", "--reset", "-u", "HEAD")
+	staged, err := w.git(ctx, nil, "diff", "--cached", ignoreNested, "--name-only", w.Snapshot)
+	if err != nil || staged != "" {
+		return err
+	}
+	// -m and not --reset: git then refuses to overwrite a file that someone saves
+	// just now. It compares file times, so those have to be up to date first.
+	if _, err := w.git(ctx, nil, "update-index", "-q", "--refresh"); err != nil {
+		return err
+	}
+	_, err = w.git(ctx, nil, "read-tree", "-m", "-u", w.Snapshot, "HEAD")
 	return err
 }
 
