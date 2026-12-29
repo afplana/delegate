@@ -20,18 +20,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// runCanceledWhen runs `delegate run` and cancels it, as Ctrl-C does, once the
-// worktree has a file called marker.
-func runCanceledWhen(t *testing.T, marker string, profiles map[string]runner.Profile, extraArgs ...string) (int, result) {
+// cancelWhen returns a context that is canceled, as Ctrl-C does, once a
+// worktree in state has a file called marker.
+func cancelWhen(t *testing.T, state, marker string) context.Context {
 	t.Helper()
-	t.Setenv("DELEGATE_RUN_ID", "")
-	state := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", state)
-	repo := gittest.InitRepo(t)
-	task := filepath.Join(t.TempDir(), "plan.md")
-	require.NoError(t, os.WriteFile(task, []byte(validPlan), 0o600))
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
+	t.Cleanup(cancel)
 	go func() {
 		for ctx.Err() == nil {
 			if found, _ := filepath.Glob(filepath.Join(state, "delegate", "worktrees", "*", marker)); len(found) > 0 {
@@ -40,6 +34,20 @@ func runCanceledWhen(t *testing.T, marker string, profiles map[string]runner.Pro
 			time.Sleep(10 * time.Millisecond)
 		}
 	}()
+	return ctx
+}
+
+// runCanceledWhen runs `delegate run` and cancels it once the worktree has a
+// file called marker.
+func runCanceledWhen(t *testing.T, marker string, profiles map[string]runner.Profile, extraArgs ...string) (int, result) {
+	t.Helper()
+	t.Setenv("DELEGATE_RUN_ID", "")
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	repo := gittest.InitRepo(t)
+	task := filepath.Join(t.TempDir(), "plan.md")
+	require.NoError(t, os.WriteFile(task, []byte(validPlan), 0o600))
+	ctx := cancelWhen(t, state, marker)
 
 	var stdout, stderr bytes.Buffer
 	args := append([]string{"run", "--task", task, "--repo", repo, "--profile", "fake"}, extraArgs...)
@@ -72,6 +80,24 @@ func TestRun_CanceledWorkerKeepsItsChanges(t *testing.T) {
 			assert.NoFileExists(t, filepath.Join(res.Workdir, "verified"))
 		})
 	}
+}
+
+func TestAsk_CanceledKeepsItsReasonAndPartialAnswer(t *testing.T) {
+	t.Setenv("DELEGATE_RUN_ID", "")
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	ctx := cancelWhen(t, state, "started")
+
+	var stdout, stderr bytes.Buffer
+	code := runCommands(ctx, []string{"ask", "--message", "why?", "--repo", gittest.InitRepo(t), "--profile", "fake"},
+		&stdout, &stderr, withProfiles(fakeWorker(`echo partial; touch started; sleep 30`)))
+	require.Error(t, ctx.Err(), "the ask ended before it was canceled")
+
+	res := decodeResult(t, &stdout, &stderr)
+	assert.Equal(t, 1, code)
+	assert.Equal(t, "error", res.Status)
+	assert.Equal(t, "canceled before the worker finished", res.Error)
+	assert.Equal(t, "partial", res.Answer)
 }
 
 func TestRun_CanceledDuringVerifyIsNotOK(t *testing.T) {
