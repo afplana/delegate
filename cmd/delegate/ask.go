@@ -86,7 +86,7 @@ func ask(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, st
 // prepareAsk does everything before the reviewer starts. It returns the result
 // to report when the ask cannot start, else nil.
 func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Reader, stderr io.Writer) (execution, *result) {
-	var unlock func() // set once a continued conversation's worktree is locked
+	var unlock func() // set once the worktree is locked
 	start := time.Now()
 	res := result{
 		RunID:         newRunID(start),
@@ -223,6 +223,10 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 			return fail(err)
 		}
 		res.Dirty = ws.Dirty
+		// Before saveOrigin: clean leaves a worktree without a record alone.
+		if unlock, err = lockWorkdir(ws.Dir); err != nil {
+			return fail(err)
+		}
 	}
 	res.Workdir, res.Branch, res.Base, res.GitDir = ws.Dir, ws.Branch, ws.Base, ws.GitDir
 	if err := saveOrigin(res); err != nil {

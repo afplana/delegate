@@ -164,7 +164,8 @@ func checkGitFile(dir, gitDir string) error {
 	file := filepath.Join(dir, ".git")
 	if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() && info.Size() < 1<<16 {
 		data, err := os.ReadFile(file) //nolint:gosec // G304: a small regular file, only compared
-		if target, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir: "); err == nil && ok {
+		// Read it exactly as git does, which strips only line ends: "x " is not "x".
+		if target, ok := strings.CutPrefix(strings.TrimRight(string(data), "\r\n"), "gitdir: "); err == nil && ok {
 			if sameDir(resolve(dir, target), gitDir) {
 				return nil
 			}
@@ -174,7 +175,8 @@ func checkGitFile(dir, gitDir string) error {
 }
 
 // resolve returns path as git reads it in a file in dir: a relative one (see
-// worktree.useRelativePaths) starts at the real dir, not at a symlink to it.
+// worktree.useRelativePaths) starts at the real dir, not at a symlink to it. It
+// is not cleaned: after a symlink, ".." is not the folder before it.
 func resolve(dir, path string) string {
 	if filepath.IsAbs(path) {
 		return path
@@ -182,7 +184,7 @@ func resolve(dir, path string) string {
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = real
 	}
-	return filepath.Join(dir, path)
+	return dir + string(filepath.Separator) + path
 }
 
 func sameDir(a, b string) bool {

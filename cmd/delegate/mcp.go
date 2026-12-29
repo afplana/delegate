@@ -40,7 +40,7 @@ const mcpInstructions = `delegate hands a written plan to a worker agent, which 
 1. Write a self-contained plan in Markdown with non-empty "# Goal", "# Steps" and "# Acceptance criteria" sections. The worker sees none of your context. Add "# Files" with what it may change: one path per line (a file, "dir/" or a glob like "pkg/*_test.go"), no sentences. Changed files that match none are listed in out_of_scope.
 2. Call delegate_run. It returns a run_id at once.
 3. Call delegate_status with that run_id and wait_seconds 50 until status is no longer "running".
-4. Review the changes before you trust them, with delegate_diff or git -C <workdir> diff <base>. Run the tests in workdir if you can. Nothing is merged or pushed.
+4. Review the changes before you trust them, with delegate_diff: a plain git diff can run programs the worker chose. Run the tests in workdir if you can. Nothing is merged or pushed.
 
 Status needs_input means the worker asked something (see question): answer with delegate_resume. To have a plan challenged by another model first, use delegate_ask. The worktree starts from the last commit, so uncommitted changes are not in it. Runs stop when this server's client disconnects.`
 

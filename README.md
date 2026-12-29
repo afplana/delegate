@@ -405,6 +405,8 @@ minutes by default. Custom profiles: see the config file above.
   the worker wrote (its tests, for example). Leave them out for a worker you don't trust.
 - The error "`.git` was changed" means that git in that worktree could run programs the worker
   chose. Don't run git there; the message says how to repair it.
+- A process that a worker leaves running after its run can still change the worktree, also while
+  you review or `clean` it. Stop such processes first if you don't trust the worker.
 - Worktrees and logs accumulate under `~/.local/state/delegate/` until you remove them.
 
 ## Develop

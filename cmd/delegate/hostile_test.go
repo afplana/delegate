@@ -92,6 +92,28 @@ func TestRun_ReportsAWorkerThatChangedTheGitFile(t *testing.T) {
 	assert.NoFileExists(t, verified, "checks may run git")
 }
 
+// git and delegate must read the same path from .git, or the check is worthless.
+func TestRun_ReadsTheGitFileAsGitDoes(t *testing.T) {
+	const evil = `real=$(sed 's/^gitdir: //' .git); git init -q evil; git -C evil commit -q --allow-empty -m x; mkdir -p far/away; `
+	for name, script := range map[string]string{
+		"trailing space":    evil + `ln -s "$real" x; ln -s evil/.git "x "; printf 'gitdir: x \n' > .git`,
+		"dots after a link": evil + `ln -s "$real" x; ln -s far/away hop; ln -s ../evil/.git far/x; printf 'gitdir: hop/../x\n' > .git`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newResumeEnv(t)
+			verified := filepath.Join(t.TempDir(), "verified")
+
+			res := e.run(fakeWorker(script), "--verify", "touch "+verified)
+
+			seen := strings.TrimSpace(gittest.Run(t, res.Workdir, "rev-parse", "--absolute-git-dir"))
+			require.Contains(t, seen, "evil", "git must follow the planted path, or this tests nothing")
+			assert.Equal(t, "error", res.Status)
+			assert.Contains(t, res.Error, ".git was changed")
+			assert.NoFileExists(t, verified)
+		})
+	}
+}
+
 // macOS disks ignore case, so the same worktree has many spellings.
 func TestRepoFlag_KnowsAWorktreeByAnySpelling(t *testing.T) {
 	e := newResumeEnv(t)
@@ -151,4 +173,10 @@ func TestMCP_DiffRunsNothingFromANestedRepo(t *testing.T) {
 	assert.False(t, isErr, text)
 	assert.Contains(t, text, "Subproject commit")
 	assert.NoFileExists(t, marker)
+}
+
+// A plain git diff runs git status inside a nested repo.
+func TestMCP_InstructionsNameOnlyTheSafeDiff(t *testing.T) {
+	assert.Contains(t, mcpInstructions, "delegate_diff")
+	assert.NotContains(t, mcpInstructions, "git -C")
 }

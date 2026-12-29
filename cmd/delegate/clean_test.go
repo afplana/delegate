@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/afplana/delegate/internal/gittest"
 	"github.com/afplana/delegate/internal/workspace"
@@ -192,6 +194,22 @@ func TestClean_KeepsTheWholeChainOfAWorktreeItKept(t *testing.T) {
 	assert.Contains(t, again.Error, "already resumed")
 }
 
+func TestClean_KeepsTheWholeChainUnderAnotherSpellingOfTheStateDir(t *testing.T) {
+	e := newResumeEnv(t)
+	asked := e.run(fakeWorker(`printf '` + askColour + `'`))
+	_, resumed, _ := e.resume(fakeWorker("touch work.txt"), asked.RunID, "--answer", "blue")
+	require.Equal(t, "ok", resumed.Status, resumed.Error)
+	link := filepath.Join(t.TempDir(), "state")
+	require.NoError(t, os.Symlink(os.Getenv("XDG_STATE_HOME"), link))
+	t.Setenv("XDG_STATE_HOME", link)
+	var stdout, stderr bytes.Buffer
+
+	runCommands(t.Context(), []string{"clean", "--yes", "--logs", "--days", "-1"}, &stdout, &stderr, withProfiles(nil))
+
+	assert.DirExists(t, asked.Workdir)
+	assert.DirExists(t, resumed.LogDir, stdout.String())
+}
+
 func TestClean_PreviewLeavesOutLogsItWouldKeep(t *testing.T) {
 	_, logDir := oldRunState(t)
 	var res result
@@ -217,6 +235,43 @@ func TestClean_KeepsAWorktreeInUse(t *testing.T) {
 
 	assert.Contains(t, stdout.String(), "in use by another run")
 	assert.DirExists(t, worktree)
+}
+
+func TestClean_KeepsTheWorktreeAndLogsOfALiveRun(t *testing.T) {
+	for name, start := range map[string]func(resumeEnv) result{
+		"run": func(e resumeEnv) result { return e.run(fakeWorker(slowWorker)) },
+		"ask": func(e resumeEnv) result {
+			_, res, _ := e.ask(fakeWorker(slowWorker), "--repo", e.repo, "--message", "ok?", "--profile", "fake")
+			return res
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newResumeEnv(t)
+			state, err := stateDir()
+			require.NoError(t, err)
+			var res result
+			var wg sync.WaitGroup
+			wg.Go(func() { res = start(e) })
+			var started []string
+			require.Eventually(t, func() bool {
+				started, _ = filepath.Glob(filepath.Join(state, "worktrees", "*", "started"))
+				return len(started) == 1
+			}, 10*time.Second, 10*time.Millisecond)
+			// A run that has changed nothing yet looks clean to git.
+			require.NoError(t, os.Remove(started[0]))
+			var stdout, stderr bytes.Buffer
+
+			runCommands(t.Context(), []string{"clean", "--yes", "--logs", "--days", "-1"}, &stdout, &stderr, withProfiles(nil))
+
+			assert.Contains(t, stdout.String(), "in use by another run")
+			if assert.DirExists(t, filepath.Dir(started[0])) {
+				require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(started[0]), "finish"), nil, 0o600))
+			}
+			wg.Wait()
+			assert.Equal(t, "ok", res.Status, res.Error)
+			assert.FileExists(t, filepath.Join(res.LogDir, "result.json"))
+		})
+	}
 }
 
 // A delegate that was killed never wrote result.json.

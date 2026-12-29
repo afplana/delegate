@@ -290,14 +290,18 @@ func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Wr
 		return fail(err)
 	}
 	res.Workdir, res.Branch, res.Base, res.GitDir, res.Dirty = ws.Dir, ws.Branch, ws.Base, ws.GitDir, ws.Dirty
-	if err := saveOrigin(res); err != nil {
-		return fail(err)
-	}
 	var unlock func()
-	if f.inPlace && ws.GitDir != "" { // the worktree of an earlier run
+	if ws.GitDir != "" { // a worktree delegate made, now or for an earlier run
+		// Before saveOrigin: clean leaves a worktree without a record alone.
 		if unlock, err = lockWorkdir(ws.Dir); err != nil {
 			return fail(err)
 		}
+	}
+	if err := saveOrigin(res); err != nil {
+		if unlock != nil {
+			unlock()
+		}
+		return fail(err)
 	}
 
 	prompt := runner.WorkerContract + planText + runner.SummaryInstruction
@@ -341,12 +345,12 @@ type execution struct {
 	// plan scope check, no verify, and the reply goes in Answer.
 	ask      bool
 	question string // the ask's new message (question.md)
-	// unlock releases the workdir of an earlier run; nil for a new worktree.
+	// unlock releases the worktree; nil for a run in place in the user's checkout.
 	unlock func()
 }
 
-// workAndSave is work for an execution that continues in a locked workdir. It
-// saves before the unlock: whoever locks it next must see this result.
+// workAndSave is work for an execution whose worktree is locked. It saves before
+// the unlock: whoever locks it next must see this result.
 func workAndSave(ctx context.Context, ex execution, stderr io.Writer) result {
 	defer ex.release()
 	res := work(ctx, ex, stderr)

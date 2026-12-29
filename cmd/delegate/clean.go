@@ -117,8 +117,12 @@ func runClean(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 // worktreeOf returns the worktree run id worked in: a resume's is that of the
 // run it continued. Of a run in place it returns a path that does not exist.
 func worktreeOf(worktrees, runs, id string) string {
-	if res, err := readRecord(runs, id); err == nil && filepath.Dir(res.Workdir) == worktrees {
-		return res.Workdir
+	if res, err := readRecord(runs, id); err == nil && res.Workdir != "" {
+		// Compared as files: the state dir may have been spelled differently then.
+		parent, errParent := os.Stat(filepath.Dir(res.Workdir))
+		if root, err := os.Stat(worktrees); err == nil && errParent == nil && os.SameFile(parent, root) {
+			return filepath.Join(worktrees, filepath.Base(res.Workdir))
+		}
 	}
 	return filepath.Join(worktrees, id)
 }

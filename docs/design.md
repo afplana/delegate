@@ -557,12 +557,17 @@ it, and delegate runs git outside that sandbox. So `internal/workspace`:
   `git add --all` does it too. Hooks and `core.fsmonitor` are off. The price: uncommitted
   edits inside a submodule are not listed, only new commits.
 
+**Known limit: processes that outlive the run.** These checks look at `.git` once. A
+process the worker left running can change it afterwards, just before you run git there or
+between `clean`'s check and `git worktree remove`, which reads that file itself. Closing the
+`clean` case needs `--force` after our own check, which this project rules out.
+
 Clean filters from the user's own git config, such as Git LFS, still run. A worker that
 can write outside its worktree can change that config; delegate does not protect against
 it.
 
-**Workdir lock.** `resume` and `ask --continue` hold a non-blocking `flock` on the
-worktree until the result is saved, so two processes never work in it at once. This
+**Workdir lock.** Every run and ask holds a non-blocking `flock` on its worktree until
+the result is saved, so two processes never work in it at once and `clean` keeps it. This
 covers the CLI too.
 
 ## Stats
