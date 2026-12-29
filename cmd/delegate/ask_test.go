@@ -316,6 +316,7 @@ func TestAsk_UsageErrors(t *testing.T) {
 		{name: "profile with continue", args: []string{"--continue", "abc", "--profile", "fake", "--message", "x"}},
 		{name: "repo with continue", args: []string{"--continue", "abc", "--repo", ".", "--message", "x"}},
 		{name: "facts with continue", args: []string{"--continue", "abc", "--facts", "--message", "x"}},
+		{name: "include-dirty with continue", args: []string{"--continue", "abc", "--include-dirty", "--message", "x"}},
 		{name: "both question and message", args: []string{"--question", "q.md", "--message", "x"}},
 		{name: "neither", args: []string{"--profile", "fake"}},
 		{name: "stray argument", args: []string{"--message", "x", "extra"}},
@@ -451,4 +452,61 @@ func TestAsk_SaysWhenItCannotSeeUncommittedChanges(t *testing.T) {
 	assert.Equal(t, 0, code)
 	assert.True(t, next.Dirty, "the follow-up does not see them either")
 	assert.Contains(t, stderr, warning)
+}
+
+func TestAsk_IncludeDirtyShowsUncommittedWork(t *testing.T) {
+	e := newResumeEnv(t)
+	require.NoError(t, os.WriteFile(filepath.Join(e.repo, "README.md"), []byte("edited\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(e.repo, "draft.txt"), []byte("draft\n"), 0o600))
+	show := fakeWorker(`cat README.md draft.txt; printf %s "$1"`)
+
+	code, first, stderr := e.ask(show, "--repo", e.repo, "--profile", "fake", "--include-dirty", "--message", "q")
+	require.Equal(t, 0, code, stderr)
+	require.NoError(t, os.WriteFile(filepath.Join(e.repo, "draft.txt"), []byte("later\n"), 0o600))
+	code, second, stderr2 := e.ask(show, "--continue", first.RunID, "--message", "q2")
+	require.Equal(t, 0, code, stderr2)
+
+	assert.NotContains(t, stderr+stderr2, "uncommitted")
+	for _, res := range []result{first, second} {
+		assert.Contains(t, res.Answer, "edited\ndraft\n", "a follow-up keeps the copy")
+		assert.Contains(t, res.Answer, "`git diff HEAD` shows them")
+		assert.True(t, res.Dirty)
+		assert.NotEmpty(t, res.Snapshot)
+		assert.Empty(t, res.FilesChanged, "the copied files are not the reviewer's changes")
+	}
+	assert.Equal(t, first.Snapshot, second.Snapshot)
+}
+
+func TestAsk_IncludeDirtyOnACleanRepoIsAPlainAsk(t *testing.T) {
+	e := newResumeEnv(t)
+
+	code, res, stderr := e.ask(fakeWorker(echoPrompt), "--repo", e.repo, "--profile", "fake", "--include-dirty", "--message", "q")
+
+	assert.Equal(t, 0, code, stderr)
+	assert.Empty(t, res.Snapshot)
+	assert.NotContains(t, res.Answer, "git diff HEAD")
+}
+
+func TestClean_RemovesTheCopyOfUncommittedWorkUnlessItChanged(t *testing.T) {
+	for name, script := range map[string]string{"untouched": "echo a", "changed": "echo a; echo more >> draft.txt"} {
+		t.Run(name, func(t *testing.T) {
+			e := newResumeEnv(t)
+			require.NoError(t, os.WriteFile(filepath.Join(e.repo, "draft.txt"), []byte("draft\n"), 0o600))
+			_, res, stderr := e.ask(fakeWorker(script), "--repo", e.repo, "--profile", "fake", "--include-dirty", "--message", "q")
+			require.Equal(t, "ok", res.Status, stderr)
+			var out, errOut bytes.Buffer
+
+			code := runCommands(t.Context(), []string{"clean", "--days", "-1", "--yes"}, &out, &errOut, withProfiles(nil))
+
+			assert.Equal(t, 0, code, errOut.String())
+			if name == "changed" {
+				assert.Contains(t, out.String(), "kept   worktree")
+				assert.Equal(t, "draft\nmore\n", readFile(t, filepath.Join(res.Workdir, "draft.txt")))
+				return
+			}
+			assert.NoDirExists(t, res.Workdir, out.String())
+			assert.NotContains(t, out.String(), "kept")
+			assert.Equal(t, "draft\n", readFile(t, filepath.Join(e.repo, "draft.txt")), "the user's file stays")
+		})
+	}
 }

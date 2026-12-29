@@ -169,7 +169,7 @@ func recordedOrigin(runs, id string) (workspace.Origin, error) {
 	if !filepath.IsAbs(res.Repo) {
 		return workspace.Origin{}, errors.New("result.json names no repo")
 	}
-	return workspace.Origin{Repo: res.Repo, GitDir: res.GitDir}, nil
+	return workspace.Origin{Repo: res.Repo, GitDir: res.GitDir, Snapshot: res.Snapshot}, nil
 }
 
 func humanBytes(n int64) string {

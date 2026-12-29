@@ -42,6 +42,11 @@ const FactsContract = "You are answering another agent's question about the code
 	"If the code does not contain the answer, or you could not check part of it, say so; never guess. " +
 	"No introduction, no advice, no opinions, no list of what else you noticed.\n\n"
 
+// DirtyNote follows the contract of an ask whose worktree has a copy of the
+// planner's uncommitted work.
+const DirtyNote = "The code in this directory includes the planner's uncommitted changes: `git diff HEAD` shows them. " +
+	"They are staged only because this is a copy; that says nothing about the planner's checkout.\n\n"
+
 // SummaryInstruction is appended to every task prompt so the worker ends its
 // output with a block that ExtractSummary can find.
 const SummaryInstruction = "\n\nWhen you are done, end your reply with a short report for a reviewer " +

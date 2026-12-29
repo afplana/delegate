@@ -15,12 +15,16 @@ type Repo struct {
 	// gitDir is set for the worktree of an earlier run: its git directory by
 	// delegate's own record, because the worker could rewrite the .git file.
 	gitDir string
+	// snapshot is set with gitDir: the Workspace.Snapshot of that run.
+	snapshot string
 }
 
 // Origin is where a run's worktree came from, by delegate's own record.
 type Origin struct {
 	Repo   string // the repo or checkout the run was started on
 	GitDir string // the worktree's git directory; empty in older records
+	// Snapshot is Workspace.Snapshot, if the run had one.
+	Snapshot string
 }
 
 // Store is where delegate keeps the worktrees of its runs, and what it
@@ -102,7 +106,7 @@ func (s Store) openWorktree(ctx context.Context, dir string) (Repo, error) {
 	if err := checkGitFile(dir, gitDir); err != nil {
 		return Repo{}, err
 	}
-	return Repo{Top: dir, gitDir: gitDir}, nil
+	return Repo{Top: dir, gitDir: gitDir, snapshot: origin.Snapshot}, nil
 }
 
 // git runs git on the repo and returns its output without surrounding space.

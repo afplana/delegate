@@ -22,6 +22,7 @@ type Stale struct {
 	Branch string
 	// common is the git directory that lists the worktree and holds the branch.
 	common  string
+	ws      Workspace // Dir with what its run started from
 	Started time.Time
 	Bytes   int64
 	// Problem says why git cannot remove it; such entries are only reported.
@@ -73,6 +74,7 @@ func (s *Stale) locate(ctx context.Context, store Store) error {
 		return err
 	}
 	s.Repo, s.Branch, s.common = filepath.Dir(common), branch, common
+	s.ws = Workspace{Dir: s.Dir, Branch: branch, GitDir: repo.gitDir, Snapshot: repo.snapshot}
 	return nil
 }
 
@@ -82,10 +84,14 @@ var ErrBranchKept = errors.New("kept branch")
 
 // RemoveStale removes the worktree and then its branch, never forcing either:
 // git refuses a worktree with uncommitted changes and an unmerged branch, and
-// both are kept. The returned error says what was kept and why.
+// both are kept. A copy of the user's uncommitted work that nobody changed does
+// not count as uncommitted changes. The returned error says what was kept and why.
 func RemoveStale(ctx context.Context, s Stale) error {
 	if s.Problem != "" {
 		return errors.New(s.Problem)
+	}
+	if err := s.ws.dropSnapshot(ctx); err != nil {
+		return fmt.Errorf("kept worktree: %w", err)
 	}
 	if _, err := git(ctx, s.Repo, "--git-dir="+s.common, "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "worktree", "remove", s.Dir); err != nil {
 		return fmt.Errorf("kept worktree: %w", err)

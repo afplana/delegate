@@ -29,6 +29,7 @@ type askFlags struct {
 	profile      string
 	repo         string
 	continueID   string
+	includeDirty bool // --include-dirty: copy uncommitted work into the worktree
 	facts        bool // --facts: what the code says, not a review
 	timeout      time.Duration
 	events       bool
@@ -37,7 +38,7 @@ type askFlags struct {
 // runAsk implements `delegate ask`: a read-only question to another model.
 // Flag mistakes print usage and return 2; anything else prints one result.
 func runAsk(ctx context.Context, args []string, stdout, stderr io.Writer, cfg config.Config) int {
-	const usage = `usage: delegate ask (--question FILE | --message TEXT) [--facts] [--profile p] [--repo dir] [--timeout d] [--events]
+	const usage = `usage: delegate ask (--question FILE | --message TEXT) [--facts] [--include-dirty] [--profile p] [--repo dir] [--timeout d] [--events]
        delegate ask --continue <run-id> (--question FILE | --message TEXT) [--timeout d] [--events]`
 	var f askFlags
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
@@ -48,6 +49,7 @@ func runAsk(ctx context.Context, args []string, stdout, stderr io.Writer, cfg co
 	fs.StringVar(&f.repo, "repo", ".", "git repository the reviewer reads")
 	fs.StringVar(&f.continueID, "continue", "", "send a follow-up in the conversation of this ask run")
 	fs.BoolVar(&f.facts, "facts", false, "answer a question about the code, without reviewing anything")
+	fs.BoolVar(&f.includeDirty, "include-dirty", false, "let the reviewer see uncommitted and untracked files, but not ignored ones")
 	fs.DurationVar(&f.timeout, "timeout", 0, "stop the reviewer after this long (default: the profile's)")
 	fs.BoolVar(&f.events, "events", false, "print progress as JSON lines on stderr while the reviewer runs")
 	if err := fs.Parse(args); err != nil {
@@ -71,6 +73,9 @@ func runAsk(ctx context.Context, args []string, stdout, stderr io.Writer, cfg co
 	}
 	if set["continue"] && set["facts"] {
 		return usageErr("--facts cannot be used with --continue: the conversation stays what it was, facts or review")
+	}
+	if set["continue"] && set["include-dirty"] {
+		return usageErr("--include-dirty cannot be used with --continue: the conversation keeps the files it started with")
 	}
 	if set["continue"] && f.continueID == "" {
 		return usageErr("--continue needs a run id")
@@ -158,14 +163,13 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 		if _, err := findCommand(cfg, profile, isDefault); err != nil {
 			return fail(err)
 		}
-		prompt = askContract(f.facts) + "# Question\n" + message
 	} else {
 		orig, err := loadAsk(runs, f.continueID)
 		if err != nil {
 			return fail(err)
 		}
 		res.Profile, res.Repo, res.Facts = orig.Profile, orig.Repo, orig.Facts
-		res.Dirty = orig.Dirty // the worktree is still the one made then
+		res.Dirty, res.Snapshot = orig.Dirty, orig.Snapshot // the worktree is still the one made then
 		repo, err = storeIn(state).Open(ctx, orig.Repo)
 		if err != nil {
 			return fail(fmt.Errorf("repo %s of run %s: %w", orig.Repo, f.continueID, err))
@@ -189,11 +193,12 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 		if err := ws.CheckGitFile(); err != nil {
 			return fail(err)
 		}
+		ws.Snapshot = orig.Snapshot
 		unlock, err = lockWorkdir(ws.Dir)
 		if err != nil {
 			return fail(err)
 		}
-		prompt, err = replayPrompt(runs, f.continueID, message, orig.Facts)
+		prompt, err = replayPrompt(runs, f.continueID, message, askContract(orig))
 		if err != nil {
 			return fail(err)
 		}
@@ -225,6 +230,7 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 			Repo:         repo,
 			RunID:        res.RunID,
 			WorktreeRoot: filepath.Join(state, "worktrees"),
+			IncludeDirty: f.includeDirty,
 		})
 		if err != nil {
 			if ctx.Err() != nil {
@@ -232,18 +238,25 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 			}
 			return fail(err)
 		}
-		res.Dirty = ws.Dirty
+		res.Dirty, res.Snapshot = ws.Dirty, ws.Snapshot
+		prompt = askContract(res) + "# Question\n" + message
 		// Before saveOrigin: clean leaves a worktree without a record alone.
 		if unlock, err = lockWorkdir(ws.Dir); err != nil {
 			return fail(err)
 		}
 	}
 	res.Workdir, res.Branch, res.Base, res.GitDir = ws.Dir, ws.Branch, ws.Base, ws.GitDir
-	if res.Dirty {
+	if res.Dirty && res.Snapshot == "" {
 		fmt.Fprintf(stderr, "delegate: the repo had uncommitted or untracked files when this conversation started: the reviewer does not see them, only commit %s\n", ws.Base)
 	}
 	if err := saveOrigin(res); err != nil {
 		return fail(err)
+	}
+	if f.continueID == "" {
+		// After saveOrigin, so clean knows the worktree if this is interrupted.
+		if err := ws.LoadSnapshot(ctx); err != nil {
+			return fail(fmt.Errorf("copy uncommitted changes: %w", err))
+		}
 	}
 
 	return execution{
@@ -264,11 +277,15 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 }
 
 // askContract returns what the reviewer is told before the question.
-func askContract(facts bool) string {
-	if facts {
-		return runner.FactsContract
+func askContract(res result) string {
+	contract := runner.AskContract
+	if res.Facts {
+		contract = runner.FactsContract
 	}
-	return runner.AskContract
+	if res.Snapshot != "" {
+		contract += runner.DirtyNote
+	}
+	return contract
 }
 
 // readMessage returns the new message of an ask turn.
@@ -316,7 +333,7 @@ func loadAsk(runs, id string) (result, error) {
 // replayPrompt rebuilds the whole conversation up to run id, oldest turn
 // first, followed by the new message. It is what a profile without a session
 // to resume gets.
-func replayPrompt(runs, id, message string, facts bool) (string, error) {
+func replayPrompt(runs, id, message, contract string) (string, error) {
 	var chain []result // newest first
 	var questions []string
 	seen := map[string]bool{}
@@ -338,7 +355,7 @@ func replayPrompt(runs, id, message string, facts bool) (string, error) {
 		cur = r.ContinuedFrom
 	}
 	var b strings.Builder
-	b.WriteString(askContract(facts) + "# Conversation so far\n")
+	b.WriteString(contract + "# Conversation so far\n")
 	for i := range slices.Backward(chain) {
 		fmt.Fprintf(&b, "## Planner\n%s\n\n## You\n%s\n\n", strings.TrimSpace(questions[i]), chain[i].Answer)
 	}

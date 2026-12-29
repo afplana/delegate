@@ -35,8 +35,9 @@ type result struct {
 	Workdir        string         `json:"workdir,omitempty"`
 	Branch         string         `json:"branch,omitempty"`
 	Base           string         `json:"base,omitempty"`
-	GitDir         string         `json:"git_dir,omitempty"` // the worktree's git directory, recorded before the worker ran
-	Dirty          bool           `json:"dirty,omitempty"`   // repo had uncommitted or untracked files at start
+	GitDir         string         `json:"git_dir,omitempty"`  // the worktree's git directory, recorded before the worker ran
+	Dirty          bool           `json:"dirty,omitempty"`    // repo had uncommitted or untracked files at start
+	Snapshot       string         `json:"snapshot,omitempty"` // `ask --include-dirty`: the git tree with those files, which the reviewer saw
 	FilesChanged   []string       `json:"files_changed"`
 	OutOfScope     []string       `json:"out_of_scope,omitempty"` // changed files the plan's # Files does not allow
 	Diffstat       string         `json:"diffstat"`
