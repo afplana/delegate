@@ -107,7 +107,7 @@ func TestMCP_TellsClientsThePlanFormatAndHowToReview(t *testing.T) {
 	assert.Contains(t, string(schema), "one path per line")
 	instructions := e.client.InitializeResult().Instructions
 	assert.Contains(t, instructions, "one path per line")
-	assert.Contains(t, instructions, "git -C <workdir> diff <base>")
+	assert.Contains(t, instructions, "with delegate_diff")
 }
 
 func TestMCP_RunReturnsAtOnceAndStatusReturnsTheResult(t *testing.T) {

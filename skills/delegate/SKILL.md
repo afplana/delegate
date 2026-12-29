@@ -108,6 +108,9 @@ Wait for the completion notification, then read the single JSON line:
 | `log_dir` | `prompt.md`, `stdout.log`, `stderr.log`, `result.json` — read only when needed |
 
 - `error`: report the `error` text and stop. Nothing ran or nothing was diffed.
+  Exception: `... .git was changed ...` means the worker finished, but git in
+  `workdir` could now run programs it chose. Don't run git or any command there;
+  report it to the user as suspicious.
   Exception: `canceled ...` means someone stopped the run. What the worker had
   done is in `workdir` and `files_changed`; it is unfinished or unverified.
   Exception: `plan missing sections: ...` is your own plan's fault. Add the
@@ -149,7 +152,7 @@ prints a stored result again.
 ## 3. Review
 
 1. Diff against the start commit (delegate makes new files visible to diff):
-   `git -C <workdir> diff <base>`
+   `git -C <workdir> diff --ignore-submodules=dirty --submodule=short <base>`
 2. Check it against the plan, not against taste:
    - Every acceptance criterion met?
    - Files outside the plan touched? Tests deleted, skipped or weakened?

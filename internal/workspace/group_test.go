@@ -24,10 +24,10 @@ func TestGit_RunsOutsideDelegatesProcessGroup(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(fake), 0o700)) //nolint:gosec // G306: the fake git must be executable
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	pgid, err := workspace.Root(t.Context(), t.TempDir()) // Root returns git's stdout
+	repo, err := workspace.Store{}.Open(t.Context(), t.TempDir()) // Top is git's stdout
 
 	require.NoError(t, err)
-	assert.NotEqual(t, strconv.Itoa(syscall.Getpgrp()), pgid)
+	assert.NotEqual(t, strconv.Itoa(syscall.Getpgrp()), repo.Top)
 }
 
 // A git hook that hangs must not outlive a cancel, or hold it up.
@@ -48,7 +48,7 @@ func TestGit_CancelStopsHooksToo(t *testing.T) {
 	}()
 	begin := time.Now()
 
-	_, err := workspace.Root(ctx, t.TempDir())
+	_, err := workspace.Store{}.Open(ctx, t.TempDir())
 
 	require.Error(t, err)
 	assert.Less(t, time.Since(begin), 10*time.Second)

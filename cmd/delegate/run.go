@@ -35,7 +35,8 @@ type result struct {
 	Workdir        string         `json:"workdir,omitempty"`
 	Branch         string         `json:"branch,omitempty"`
 	Base           string         `json:"base,omitempty"`
-	Dirty          bool           `json:"dirty,omitempty"` // repo had uncommitted or untracked files at start
+	GitDir         string         `json:"git_dir,omitempty"` // the worktree's git directory, recorded before the worker ran
+	Dirty          bool           `json:"dirty,omitempty"`   // repo had uncommitted or untracked files at start
 	FilesChanged   []string       `json:"files_changed"`
 	OutOfScope     []string       `json:"out_of_scope,omitempty"` // changed files the plan's # Files does not allow
 	Diffstat       string         `json:"diffstat"`
@@ -81,6 +82,9 @@ const (
 	planFileName    = "plan.md"
 	// questionFileName holds an ask's new message; `ask --continue` replays it.
 	questionFileName = "question.md"
+	// originFileName is what clean goes by when delegate was killed before
+	// it could write result.json.
+	originFileName = "origin.json"
 )
 
 // sessionFile is session.json: the ACP session a run's prompt ran in.
@@ -177,13 +181,22 @@ func saveResult(res result) error {
 	return os.Rename(tmp, filepath.Join(res.LogDir, "result.json")) //nolint:gosec // G703: as above
 }
 
+// saveOrigin records where a new worktree came from, before the worker starts.
+func saveOrigin(res result) error {
+	data, err := json.Marshal(result{RunID: res.RunID, Repo: res.Repo, Workdir: res.Workdir, GitDir: res.GitDir})
+	if err != nil {
+		return fmt.Errorf("encode origin: %w", err)
+	}
+	return writeLogs(res.LogDir, map[string]string{originFileName: string(data)})
+}
+
 // execute does one run. Failures of delegate itself become status "error".
 func execute(ctx context.Context, f runFlags, cfg config.Config, stderr io.Writer) result {
 	ex, failed := prepareRun(ctx, f, cfg, stderr)
 	if failed != nil {
 		return *failed
 	}
-	return work(ctx, ex, stderr)
+	return workAndSave(ctx, ex, stderr)
 }
 
 // prepareRun does everything before the worker starts: it checks the request
@@ -213,11 +226,15 @@ func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Wr
 	}
 	// The repo's .delegate.yaml may pick the default profile and timeouts,
 	// never what runs (see config.WithRepoFile).
-	root, err := workspace.Root(ctx, f.repo)
+	state, err := stateDir()
 	if err != nil {
 		return fail(err)
 	}
-	cfg, err = cfg.WithRepoFile(filepath.Join(root, ".delegate.yaml"))
+	repo, err := storeIn(state).Open(ctx, f.repo)
+	if err != nil {
+		return fail(err)
+	}
+	cfg, err = cfg.WithRepoFile(filepath.Join(repo.Top, ".delegate.yaml"))
 	if err != nil {
 		return fail(err)
 	}
@@ -253,10 +270,6 @@ func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Wr
 		return fail(fmt.Errorf("plan missing sections: %s", strings.Join(missing, ", ")))
 	}
 
-	state, err := stateDir()
-	if err != nil {
-		return fail(err)
-	}
 	logDir, err := createRunDir(filepath.Join(state, "runs"), res.RunID)
 	if err != nil {
 		res.RunID = "" // no run was created, and the id may belong to another one
@@ -265,7 +278,7 @@ func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Wr
 	res.LogDir = logDir
 
 	ws, err := workspace.Prepare(ctx, workspace.Options{
-		Repo:         f.repo,
+		Repo:         repo,
 		RunID:        res.RunID,
 		InPlace:      f.inPlace,
 		WorktreeRoot: filepath.Join(state, "worktrees"),
@@ -276,7 +289,20 @@ func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Wr
 		}
 		return fail(err)
 	}
-	res.Workdir, res.Branch, res.Base, res.Dirty = ws.Dir, ws.Branch, ws.Base, ws.Dirty
+	res.Workdir, res.Branch, res.Base, res.GitDir, res.Dirty = ws.Dir, ws.Branch, ws.Base, ws.GitDir, ws.Dirty
+	var unlock func()
+	if ws.GitDir != "" { // a worktree delegate made, now or for an earlier run
+		// Before saveOrigin: clean leaves a worktree without a record alone.
+		if unlock, err = lockWorkdir(ws.Dir); err != nil {
+			return fail(err)
+		}
+	}
+	if err := saveOrigin(res); err != nil {
+		if unlock != nil {
+			unlock()
+		}
+		return fail(err)
+	}
 
 	prompt := runner.WorkerContract + planText + runner.SummaryInstruction
 	if f.contract != "" {
@@ -293,6 +319,7 @@ func prepareRun(ctx context.Context, f runFlags, cfg config.Config, stderr io.Wr
 		verify:   f.verify,
 		events:   f.events,
 		policy:   cfg.Permissions,
+		unlock:   unlock,
 	}, nil
 }
 
@@ -318,12 +345,12 @@ type execution struct {
 	// plan scope check, no verify, and the reply goes in Answer.
 	ask      bool
 	question string // the ask's new message (question.md)
-	// unlock releases the workdir of a resumed run; nil for a new worktree.
+	// unlock releases the worktree; nil for a run in place in the user's checkout.
 	unlock func()
 }
 
-// workAndSave is work for an execution that continues in a locked workdir. It
-// saves before the unlock: whoever locks it next must see this result.
+// workAndSave is work for an execution whose worktree is locked. It saves before
+// the unlock: whoever locks it next must see this result.
 func workAndSave(ctx context.Context, ex execution, stderr io.Writer) result {
 	defer ex.release()
 	res := work(ctx, ex, stderr)
@@ -343,6 +370,18 @@ func (ex execution) release() {
 // work runs the worker, saves the logs, collects the changes, runs the
 // checks and builds the result.
 func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
+	var ew *eventWriter
+	defer func() {
+		// Whoever reviews this run runs git in the worktree next.
+		if err := ex.ws.CheckGitFile(); err != nil {
+			final.Status = "error"
+			final.Error = strings.TrimPrefix(final.Error+"; "+err.Error(), "; ")
+		}
+		if ew != nil {
+			ew.Emit(acp.Event{Event: acp.EventFinished, Status: final.Status})
+			ew.Close()
+		}
+	}()
 	res, start, logDir, ws, profile, parsed := ex.res, ex.start, ex.res.LogDir, ex.ws, ex.profile, ex.parsed
 	fail := func(err error) result {
 		res.Status = "error"
@@ -361,13 +400,9 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	}
 	task := runner.Task{Prompt: prompt, Dir: ws.Dir, Env: []string{runIDEnv + "=" + res.RunID}, Policy: ex.policy, ResumeSessionID: ex.resumeSessionID}
 	if ex.events {
-		ew := newEventWriter(stderr)
+		ew = newEventWriter(stderr)
 		ew.Emit(acp.Event{Event: acp.EventStarted, RunID: res.RunID})
 		task.OnEvent = ew.Emit
-		defer func() {
-			ew.Emit(acp.Event{Event: acp.EventFinished, Status: final.Status})
-			ew.Close()
-		}()
 	}
 	out, err := runner.Run(ctx, profile, task)
 	if task.ResumeSessionID != "" {
@@ -434,7 +469,8 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	}
 
 	var checks []runner.VerifyResult
-	if !ex.ask && !canceled {
+	changedGit := ws.CheckGitFile()
+	if !ex.ask && !canceled && changedGit == nil {
 		checks = runner.Verify(ctx, ws.Dir, ex.verify, profile.Timeout)
 	}
 	logs := make(map[string]string, len(checks))

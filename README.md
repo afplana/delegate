@@ -266,7 +266,7 @@ git worktree remove <workdir> && git branch -d <branch>
 | `delegate status <run-id\|group>` | print the stored result of a run, or the newest group result |
 | `delegate review <run-id> accepted\|needs-fixes\|failed [note]` | record how the review of a run went (`runs/<id>/review.json`; a later verdict replaces it) |
 | `delegate stats` | one row per profile: runs per status, accepted/reviewed, median tokens, total cost, tokens and cost per accepted run; lists run dirs it could not read |
-| `delegate clean [--days 7] [--logs] [--yes]` | preview, then (with `--yes`) remove worktrees and merged `delegate/*` branches of runs older than N days; never forces, so worktrees with changes and unmerged branches are kept. `--logs` also removes old run logs (which `stats` reads) |
+| `delegate clean [--days 7] [--logs] [--yes]` | preview, then (with `--yes`) remove worktrees and merged `delegate/*` branches of runs older than N days; never forces, so worktrees with changes and unmerged branches are kept. `--logs` also removes old run logs (which `stats` reads), except those of worktrees that are still there |
 | `delegate profiles` | list profiles and whether each binary is on `PATH` |
 | `delegate doctor` | check git, the state dir, the default profile's binary, each ACP profile's login (no prompt sent); warn when the default profile's login is not checked (any but ACP) or the installed skill is stale |
 | `delegate skill install [--force]` | copy the embedded Claude Code skill into `~/.claude/skills/delegate/` |
@@ -396,10 +396,17 @@ minutes by default. Custom profiles: see the config file above.
 ## Limitations
 
 - New worktrees start from `HEAD`: **commit first**, or uncommitted changes are invisible to the worker.
-- `--in-place` works in your checkout instead (refused on `main`/`master`).
+- `--in-place` works in your checkout instead (refused on `main`/`master`). Use it only with a
+  worker you trust: it can change your repo's git config, which can name programs to run.
 - No progress output while the worker runs.
 - Uncommitted edits inside a submodule are not listed in `files_changed` or the diff: looking
   for them would run programs that the submodule's git config names. New commits in it are listed.
+- `--verify` commands run with your rights, outside the worker's sandbox, and usually run code
+  the worker wrote (its tests, for example). Leave them out for a worker you don't trust.
+- The error "`.git` was changed" means that git in that worktree could run programs the worker
+  chose. Don't run git there; the message says how to repair it.
+- A process that a worker leaves running after its run can still change the worktree, also while
+  you review or `clean` it. Stop such processes first if you don't trust the worker.
 - Worktrees and logs accumulate under `~/.local/state/delegate/` until you remove them.
 
 ## Develop

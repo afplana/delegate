@@ -99,11 +99,11 @@ func prepareResume(ctx context.Context, id string, f resumeFlags, cfg config.Con
 	res.Profile, res.Repo = orig.Profile, orig.Repo
 
 	// The repo's .delegate.yaml may pick timeouts, never what runs.
-	root, err := workspace.Root(ctx, orig.Repo)
+	repo, err := storeIn(state).Open(ctx, orig.Repo)
 	if err != nil {
 		return fail(fmt.Errorf("repo %s of run %s: %w", orig.Repo, id, err))
 	}
-	cfg, err = cfg.WithRepoFile(filepath.Join(root, ".delegate.yaml"))
+	cfg, err = cfg.WithRepoFile(filepath.Join(repo.Top, ".delegate.yaml"))
 	if err != nil {
 		return fail(err)
 	}
@@ -123,8 +123,11 @@ func prepareResume(ctx context.Context, id string, f resumeFlags, cfg config.Con
 	if err != nil {
 		return fail(fmt.Errorf("run %s has no %s (it predates resume): start a new run with the answer in the plan", id, planFileName))
 	}
-	ws, err := workspace.Existing(ctx, orig.Repo, orig.Workdir, orig.Branch, orig.Base)
+	ws, err := workspace.Existing(ctx, repo, orig.Workdir, orig.Branch, orig.Base)
 	if err != nil {
+		return fail(err)
+	}
+	if err := ws.CheckGitFile(); err != nil {
 		return fail(err)
 	}
 
@@ -145,7 +148,7 @@ func prepareResume(ctx context.Context, id string, f resumeFlags, cfg config.Con
 		return fail(fmt.Errorf("create log dir: %w", err))
 	}
 	res.LogDir = logDir
-	res.Workdir, res.Branch, res.Base = ws.Dir, ws.Branch, ws.Base
+	res.Workdir, res.Branch, res.Base, res.GitDir = ws.Dir, ws.Branch, ws.Base, ws.GitDir
 
 	verify := []string(f.verify)
 	if len(verify) == 0 {

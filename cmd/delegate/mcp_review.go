@@ -98,7 +98,11 @@ func (s *mcpServer) diff(ctx context.Context, _ *mcp.CallToolRequest, in mcpDiff
 	if !s.ownWorktree(run) {
 		return nil, nil, fmt.Errorf("run %s worked in place, not in its own worktree: look at the repo itself", in.RunID)
 	}
-	ws, err := workspace.Existing(ctx, run.Repo, run.Workdir, run.Branch, run.Base)
+	repo, err := storeIn(s.state).Open(ctx, run.Repo)
+	if err != nil {
+		return nil, nil, err
+	}
+	ws, err := workspace.Existing(ctx, repo, run.Workdir, run.Branch, run.Base)
 	if err != nil {
 		return nil, nil, err
 	}
