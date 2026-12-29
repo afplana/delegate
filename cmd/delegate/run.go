@@ -479,6 +479,13 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 		if canceled {
 			res.Status, res.Error = "error", canceledWorker
 		}
+		// A CLI that crashed or is not logged in prints why. That is no opinion.
+		if res.Status == "failed" && out.ExitCode != 0 {
+			res.Error, res.Answer = res.Answer, ""
+			if res.Error == "" {
+				res.Error = fmt.Sprintf("the agent exited with code %d and no message: check stderr.log and stdout.log in log_dir", out.ExitCode)
+			}
+		}
 		// Some CLIs exit 0 when they stopped early; the answer is all an ask delivers.
 		if res.Status == "ok" && res.Answer == "" {
 			res.Status = "failed"

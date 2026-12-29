@@ -65,7 +65,8 @@ func acpLogin(ctx context.Context, profile runner.Profile) (string, error) {
 // runDoctor checks git, the state dir, the default profile binary, the
 // installed skill and, for each ACP profile, that its agent is logged in
 // (initialize and session/new only, no prompt); it prints one line per check
-// and returns 1 if any check fails. Warnings are printed but do not fail.
+// and returns 1 if any check fails. An exec CLI's login is not checked: the
+// default profile's line warns about that. Warnings are printed but do not fail.
 func runDoctor(ctx context.Context, stdout io.Writer, cfg config.Config) int {
 	checks := []struct {
 		name  string
@@ -101,7 +102,11 @@ func runDoctor(ctx context.Context, stdout io.Writer, cfg config.Config) int {
 				if err != nil {
 					return "", err
 				}
-				return fmt.Sprintf("%s: %s", profile.Name, path), nil
+				detail := fmt.Sprintf("%s: %s", profile.Name, path)
+				if profile.Transport != runner.TransportACP { // those have their own login line
+					return "", warning(detail + "; login not checked")
+				}
+				return detail, nil
 			},
 		},
 		{

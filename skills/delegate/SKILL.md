@@ -130,7 +130,8 @@ When you want a plan or an idea challenged before you commit to it, ask another
 model: `delegate ask --profile <other> --question <file>` (the profile should
 not be the model that wrote the plan). It runs read-only in its own worktree
 and prints one JSON line; read `answer`. Any status but `ok` means there is no
-usable opinion: say so, and never report it as agreement. If a point is wrong, push back with
+usable opinion: say so with the reason in `error` (e.g. the CLI is not logged
+in), or the status if there is none, and never report it as agreement. If a point is wrong, push back with
 `delegate ask --continue <run_id> --message "..."`, citing the code that shows
 it. Then decide yourself: the answer is input, never a verdict.
 

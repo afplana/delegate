@@ -190,14 +190,78 @@ func TestAsk_EmptyAnswerIsFailed(t *testing.T) {
 	}
 }
 
-func TestAsk_CrashKeepsItsOwnReason(t *testing.T) {
+// Seen for real: Claude Code that is not logged in prints this and exits 1.
+func TestAsk_ACrashIsAnErrorNotAnAnswer(t *testing.T) {
+	claudeJSON := fakeWorker(`printf '{"is_error":true,"result":"Not logged in · Please run /login","usage":{"input_tokens":7}}'; exit 1`)
+	p := claudeJSON["fake"]
+	p.Parse = runner.ParseClaudeJSON
+	claudeJSON["fake"] = p
+
+	tests := []struct {
+		name      string
+		profiles  map[string]runner.Profile
+		wantExit  int
+		wantError string
+		wantUsage bool
+		wantLog   string
+	}{
+		{"Claude JSON", claudeJSON, 1, "Not logged in · Please run /login", true, "is_error"},
+		{"plain text", fakeWorker(`echo "please log in"; exit 2`), 2, "please log in", false, "please log in"},
+		{"no output", fakeWorker(`exit 3`), 3, "exited with code 3", false, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newResumeEnv(t)
+			var stdout, stderr bytes.Buffer
+
+			code := runCommands(t.Context(), []string{"ask", "--repo", e.repo, "--profile", "fake", "--message", "q"}, &stdout, &stderr, withProfiles(tt.profiles))
+
+			res := decodeResult(t, &stdout, &stderr)
+			assert.Equal(t, 1, code)
+			assert.Equal(t, "failed", res.Status)
+			assert.Equal(t, tt.wantExit, res.ExitCode)
+			assert.Contains(t, res.Error, tt.wantError)
+			assert.NotContains(t, stdout.String(), `"answer"`)
+			assert.Equal(t, tt.wantUsage, res.Usage != nil)
+			assert.Contains(t, readFile(t, filepath.Join(res.LogDir, "stdout.log")), tt.wantLog)
+			if tt.wantLog == "" {
+				assert.Contains(t, res.Error, "log_dir", "where to look next")
+			}
+		})
+	}
+}
+
+func TestAsk_OtherFailuresKeepWhatTheReviewerSaid(t *testing.T) {
+	tests := []struct {
+		name       string
+		profiles   map[string]runner.Profile
+		wantStatus string
+	}{
+		{"timeout", fakeWorker(`echo partial; sleep 5`), "timeout"},
+		{"other stop reason", acpWorker(t, acptest.Script{Chunks: []string{"partial"}, StopReason: "max_tokens"}), "failed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newResumeEnv(t)
+
+			_, res, _ := e.ask(tt.profiles, "--repo", e.repo, "--profile", "fake", "--message", "q", "--timeout", "1s")
+
+			assert.Equal(t, tt.wantStatus, res.Status)
+			assert.Equal(t, "partial", res.Answer)
+			assert.Empty(t, res.Error)
+		})
+	}
+}
+
+func TestRun_ACrashKeepsItsSummaryWithoutError(t *testing.T) {
 	e := newResumeEnv(t)
 
-	_, res, _ := e.ask(fakeWorker(`exit 3`), "--repo", e.repo, "--profile", "fake", "--message", "q")
+	res := e.run(fakeWorker(`echo "please log in"; exit 2`))
 
 	assert.Equal(t, "failed", res.Status)
-	assert.Equal(t, 3, res.ExitCode)
-	assert.Empty(t, res.Error, "the exit code is the reason, not the missing answer")
+	assert.Equal(t, 2, res.ExitCode)
+	assert.Equal(t, "please log in", res.Summary)
+	assert.Empty(t, res.Error)
 }
 
 func TestAsk_ContinueRefusals(t *testing.T) {
