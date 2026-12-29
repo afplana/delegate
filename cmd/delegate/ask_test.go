@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/afplana/delegate/internal/acp"
@@ -313,6 +315,7 @@ func TestAsk_UsageErrors(t *testing.T) {
 	}{
 		{name: "profile with continue", args: []string{"--continue", "abc", "--profile", "fake", "--message", "x"}},
 		{name: "repo with continue", args: []string{"--continue", "abc", "--repo", ".", "--message", "x"}},
+		{name: "facts with continue", args: []string{"--continue", "abc", "--facts", "--message", "x"}},
 		{name: "both question and message", args: []string{"--question", "q.md", "--message", "x"}},
 		{name: "neither", args: []string{"--profile", "fake"}},
 		{name: "stray argument", args: []string{"--message", "x", "extra"}},
@@ -339,4 +342,93 @@ func TestAsk_RefusesInsideAWorker(t *testing.T) {
 	assert.Equal(t, 1, code, stderr)
 	assert.Equal(t, "error", res.Status)
 	assert.Contains(t, res.Error, "nested delegate ask inside run outer-run")
+}
+
+// echoPrompt answers with the prompt it got.
+const echoPrompt = `printf %s "$1"`
+
+func TestAsk_FactsSendsItsOwnContract(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      []string
+		want, not string
+		facts     bool
+	}{
+		{name: "facts", args: []string{"--facts"}, want: runner.FactsContract, not: runner.AskContract, facts: true},
+		{name: "default is a review", want: runner.AskContract, not: runner.FactsContract},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newResumeEnv(t)
+			args := append([]string{"--repo", e.repo, "--profile", "fake", "--message", "Which functions lock?"}, tt.args...)
+
+			code, res, stderr := e.ask(fakeWorker(echoPrompt), args...)
+
+			assert.Equal(t, 0, code, stderr)
+			assert.Equal(t, tt.facts, res.Facts)
+			prompt := readFile(t, filepath.Join(res.LogDir, "prompt.md"))
+			assert.Equal(t, tt.want+"# Question\nWhich functions lock?", prompt)
+			assert.NotContains(t, prompt, tt.not)
+			assert.Contains(t, res.Answer, "Which functions lock?")
+		})
+	}
+}
+
+func TestAsk_ContinueKeepsTheMode(t *testing.T) {
+	e := newResumeEnv(t)
+	code, first, stderr := e.ask(fakeWorker(echoPrompt), "--repo", e.repo, "--profile", "fake", "--facts", "--message", "one")
+	require.Equal(t, 0, code, stderr)
+
+	code, second, stderr := e.ask(fakeWorker(echoPrompt), "--continue", first.RunID, "--message", "two")
+	require.Equal(t, 0, code, stderr)
+	code, third, stderr := e.ask(fakeWorker(echoPrompt), "--continue", second.RunID, "--message", "three")
+	require.Equal(t, 0, code, stderr)
+
+	for _, res := range []result{second, third} {
+		assert.True(t, res.Facts)
+		prompt := readFile(t, filepath.Join(res.LogDir, "prompt.md"))
+		assert.True(t, strings.HasPrefix(prompt, runner.FactsContract), prompt)
+		assert.NotContains(t, prompt, runner.AskContract)
+	}
+}
+
+func TestAsk_AResumedSessionIsRemindedOfTheMode(t *testing.T) {
+	for _, facts := range []bool{true, false} {
+		t.Run(fmt.Sprintf("facts %t", facts), func(t *testing.T) {
+			e := newResumeEnv(t)
+			_, first, stderr := e.ask(acpWorker(t, acptest.Script{Chunks: []string{"a"}}),
+				"--repo", e.repo, "--profile", "fake", fmt.Sprintf("--facts=%t", facts), "--message", "one")
+			require.Equal(t, "ok", first.Status, stderr)
+
+			profiles := acpWorker(t, acptest.Script{Resume: "resume", Chunks: []string{"b"}})
+			_, res, stderr := e.ask(profiles, "--continue", first.RunID, "--message", "two")
+
+			assert.True(t, res.ResumedSession, stderr)
+			want := "Follow-up from the planner:\ntwo\n\nStay read-only."
+			if facts {
+				want += " Answer only the question: facts from the code, no advice."
+			}
+			assert.Equal(t, want, readFile(t, filepath.Join(res.LogDir, "prompt.md")))
+		})
+	}
+}
+
+func TestAsk_SaysWhenItCannotSeeUncommittedChanges(t *testing.T) {
+	const warning = "uncommitted or untracked files"
+	e := newResumeEnv(t)
+	args := []string{"--repo", e.repo, "--profile", "fake", "--message", "q"}
+	profiles := fakeWorker(`ls`)
+
+	_, clean, stderr := e.ask(profiles, args...)
+	assert.False(t, clean.Dirty)
+	assert.NotContains(t, stderr, warning)
+
+	require.NoError(t, os.WriteFile(filepath.Join(e.repo, "draft.txt"), []byte("x"), 0o600))
+	code, res, stderr := e.ask(profiles, args...)
+
+	assert.Equal(t, 0, code)
+	assert.True(t, res.Dirty)
+	assert.NotContains(t, res.Answer, "draft.txt")
+	assert.Contains(t, stderr, warning)
+	assert.Contains(t, stderr, res.Base)
 }

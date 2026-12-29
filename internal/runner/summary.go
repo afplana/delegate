@@ -33,6 +33,15 @@ const AskContract = "You are reviewing another agent's plan or idea, which follo
 	"Answer in at most about 400 words, most important point first, as a numbered list. " +
 	"Cite path:line for every claim about code.\n\n"
 
+// FactsContract is prepended instead of AskContract to an `ask --facts`: the
+// planner wants to know what the code says, so opinions only cost it tokens.
+const FactsContract = "You are answering another agent's question about the code in this directory. The question follows. " +
+	"Do not change any file and do not run commands that change state. " +
+	"Read the code and answer only what is asked, as briefly as a complete answer allows. " +
+	"Use the exact names from the code and cite path:line for every claim. " +
+	"If the code does not contain the answer, or you could not check part of it, say so; never guess. " +
+	"No introduction, no advice, no opinions, no list of what else you noticed.\n\n"
+
 // SummaryInstruction is appended to every task prompt so the worker ends its
 // output with a block that ExtractSummary can find.
 const SummaryInstruction = "\n\nWhen you are done, end your reply with a short report for a reviewer " +

@@ -138,6 +138,19 @@ in), or the status if there is none, and never report it as agreement. If a poin
 `delegate ask --continue <run_id> --message "..."`, citing the code that shows
 it. Then decide yourself: the answer is input, never a verdict.
 
+The reviewer sees the last commit only. If the result has `"dirty": true`,
+uncommitted changes were left out: say so, and don't trust the answer for them.
+
+## Reading large files cheaply
+
+To learn something from large files without loading them, ask a cheap model:
+`delegate ask --facts --profile claude-haiku --message "Which functions write to
+the database?"`. The answer has only facts, with `path:line`; `--continue` works
+as above. Use it when the files are long and the question can be stated exactly.
+Read the code yourself when the files are small, and for debugging,
+architecture or safety-critical code. Always read the real lines before you
+edit them or build on a claim that matters.
+
 ## Several repos
 
 When one feature spans repos, write the shared contract first (the API, event

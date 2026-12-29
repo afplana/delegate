@@ -29,6 +29,7 @@ type askFlags struct {
 	profile      string
 	repo         string
 	continueID   string
+	facts        bool // --facts: what the code says, not a review
 	timeout      time.Duration
 	events       bool
 }
@@ -36,7 +37,7 @@ type askFlags struct {
 // runAsk implements `delegate ask`: a read-only question to another model.
 // Flag mistakes print usage and return 2; anything else prints one result.
 func runAsk(ctx context.Context, args []string, stdout, stderr io.Writer, cfg config.Config) int {
-	const usage = `usage: delegate ask (--question FILE | --message TEXT) [--profile p] [--repo dir] [--timeout d] [--events]
+	const usage = `usage: delegate ask (--question FILE | --message TEXT) [--facts] [--profile p] [--repo dir] [--timeout d] [--events]
        delegate ask --continue <run-id> (--question FILE | --message TEXT) [--timeout d] [--events]`
 	var f askFlags
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
@@ -46,6 +47,7 @@ func runAsk(ctx context.Context, args []string, stdout, stderr io.Writer, cfg co
 	fs.StringVar(&f.profile, "profile", "", "reviewer profile (default: default_profile from the config, else "+config.DefaultProfile+")")
 	fs.StringVar(&f.repo, "repo", ".", "git repository the reviewer reads")
 	fs.StringVar(&f.continueID, "continue", "", "send a follow-up in the conversation of this ask run")
+	fs.BoolVar(&f.facts, "facts", false, "answer a question about the code, without reviewing anything")
 	fs.DurationVar(&f.timeout, "timeout", 0, "stop the reviewer after this long (default: the profile's)")
 	fs.BoolVar(&f.events, "events", false, "print progress as JSON lines on stderr while the reviewer runs")
 	if err := fs.Parse(args); err != nil {
@@ -66,6 +68,9 @@ func runAsk(ctx context.Context, args []string, stdout, stderr io.Writer, cfg co
 	}
 	if set["continue"] && (set["profile"] || set["repo"]) {
 		return usageErr("--profile and --repo cannot be used with --continue: the conversation keeps its profile and worktree")
+	}
+	if set["continue"] && set["facts"] {
+		return usageErr("--facts cannot be used with --continue: the conversation stays what it was, facts or review")
 	}
 	if set["continue"] && f.continueID == "" {
 		return usageErr("--continue needs a run id")
@@ -94,6 +99,7 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 		Profile:       f.profile,
 		Repo:          absPath(f.repo),
 		ContinuedFrom: f.continueID,
+		Facts:         f.facts,
 		StartedAt:     start.UTC().Format(time.RFC3339),
 		FilesChanged:  []string{},
 	}
@@ -152,13 +158,13 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 		if _, err := findCommand(cfg, profile, isDefault); err != nil {
 			return fail(err)
 		}
-		prompt = runner.AskContract + "# Question\n" + message
+		prompt = askContract(f.facts) + "# Question\n" + message
 	} else {
 		orig, err := loadAsk(runs, f.continueID)
 		if err != nil {
 			return fail(err)
 		}
-		res.Profile, res.Repo = orig.Profile, orig.Repo
+		res.Profile, res.Repo, res.Facts = orig.Profile, orig.Repo, orig.Facts
 		repo, err = storeIn(state).Open(ctx, orig.Repo)
 		if err != nil {
 			return fail(fmt.Errorf("repo %s of run %s: %w", orig.Repo, f.continueID, err))
@@ -186,7 +192,7 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 		if err != nil {
 			return fail(err)
 		}
-		prompt, err = replayPrompt(runs, f.continueID, message)
+		prompt, err = replayPrompt(runs, f.continueID, message, orig.Facts)
 		if err != nil {
 			return fail(err)
 		}
@@ -195,6 +201,9 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 				resumeSessionID = sessionID
 				fallbackPrompt = prompt
 				prompt = "Follow-up from the planner:\n" + message + "\n\nStay read-only."
+				if orig.Facts {
+					prompt += " Answer only the question: facts from the code, no advice."
+				}
 			}
 		}
 	}
@@ -223,6 +232,9 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 			return fail(err)
 		}
 		res.Dirty = ws.Dirty
+		if ws.Dirty {
+			fmt.Fprintf(stderr, "delegate: the repo has uncommitted or untracked files: the reviewer does not see them, only the last commit (%s)\n", ws.Base)
+		}
 		// Before saveOrigin: clean leaves a worktree without a record alone.
 		if unlock, err = lockWorkdir(ws.Dir); err != nil {
 			return fail(err)
@@ -248,6 +260,14 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 		question:        message,
 		unlock:          unlock,
 	}, nil
+}
+
+// askContract returns what the reviewer is told before the question.
+func askContract(facts bool) string {
+	if facts {
+		return runner.FactsContract
+	}
+	return runner.AskContract
 }
 
 // readMessage returns the new message of an ask turn.
@@ -295,7 +315,7 @@ func loadAsk(runs, id string) (result, error) {
 // replayPrompt rebuilds the whole conversation up to run id, oldest turn
 // first, followed by the new message. It is what a profile without a session
 // to resume gets.
-func replayPrompt(runs, id, message string) (string, error) {
+func replayPrompt(runs, id, message string, facts bool) (string, error) {
 	var chain []result // newest first
 	var questions []string
 	seen := map[string]bool{}
@@ -317,7 +337,7 @@ func replayPrompt(runs, id, message string) (string, error) {
 		cur = r.ContinuedFrom
 	}
 	var b strings.Builder
-	b.WriteString(runner.AskContract + "# Conversation so far\n")
+	b.WriteString(askContract(facts) + "# Conversation so far\n")
 	for i := range slices.Backward(chain) {
 		fmt.Fprintf(&b, "## Planner\n%s\n\n## You\n%s\n\n", strings.TrimSpace(questions[i]), chain[i].Answer)
 	}

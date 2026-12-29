@@ -29,7 +29,7 @@ Plan with Opus and code with Sonnet, plan with Opus and code with Cursor — sam
 ```
 delegate run --task plan.md [--profile claude-sonnet] [--repo .] [--in-place] [--timeout 30m] [--verify <cmd>]... [--events]   # v1
 delegate resume <run-id> --answer "..." [--verify <cmd>]... [--timeout 30m] [--events]    # card 32: answer a needs_input run in the same worktree
-delegate ask (--question FILE|--message TEXT) [--profile p] [--repo .] [--timeout d] [--events]   # #38: read-only second opinion
+delegate ask (--question FILE|--message TEXT) [--facts] [--profile p] [--repo .] [--timeout d] [--events]   # #38: read-only second opinion
 delegate ask --continue <run-id> (--question FILE|--message TEXT) [--timeout d] [--events]        # follow-up in the same conversation
 delegate fan <manifest.yaml> [--parallel N] [--events]                                    # #39: one run per repo, in parallel, one group result
 delegate status <run-id|group>                                                            # print a stored run or group result
@@ -400,6 +400,18 @@ another model and returns its answer in the one-line result: `"kind": "ask"`,
   edge cases and failure modes, propose simpler options, at most about 400
   words, numbered, `path:line` for code claims. No summary block is requested;
   the parsed reply is the answer.
+- **Facts.** `--facts` (issue #63) sends `runner.FactsContract` instead: answer only the
+  question, exact names, `path:line`, say when the code has no answer, no advice. The
+  planner pays for every line of the answer, and advice nobody asked for has to be sorted
+  from the facts. The mode is in the result (`"facts": true`) and a follow-up takes it from
+  the run it continues, so the replay prompt and the resumed session keep it. Everything
+  else is the same as for a review. Results without the field are reviews.
+  Tried on this repo with `claude-haiku` on 2026-12-29, one run each: the `lock.go` question
+  took 649 characters instead of 2579, and listing the flags of three files 1443 instead of
+  2494. Both facts answers were correct and gave no advice.
+- **Uncommitted changes are not seen.** The worktree is made from `HEAD`. On a dirty repo
+  delegate warns on stderr and sets `dirty` (issue #60), because unlike a run there is no
+  diff afterwards that would show the mismatch. A follow-up keeps the first turn's commit.
 - **No answer is `failed`.** When the agent ends normally but the reply is empty, the
   status is `failed` and `error` says so, for every profile: some CLIs exit 0 when they
   stopped early (issue #51). Only an empty reply is detected, not an unfinished one
@@ -534,7 +546,8 @@ about one.
 - `delegate_diff` exists because some clients have no shell. It returns plain text, at
   most 40 kB per call, cut at a line end; `offset` continues and `path` narrows. External
   diff programs and text conversion are off.
-- `delegate_ask` runs in the background and counts toward the limits like a run.
+- `delegate_ask` runs in the background and counts toward the limits like a run. A client
+  does not see the stderr warning about uncommitted changes, only `dirty`.
 - `delegate_stats` counts only runs in repos the client may use, so its figures can
   differ from `delegate stats`. Runs of deleted repos are left out too.
 - `delegate_review` replaces an earlier verdict, as the CLI does.
