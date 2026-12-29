@@ -261,7 +261,7 @@ git worktree remove <workdir> && git branch -d <branch>
 |---|---|
 | `delegate run` | run one task with one profile (above) |
 | `delegate resume <run-id> --answer "..." [--verify cmd]... [--timeout d] [--events]` | answer a `needs_input` run: continues in the same worktree and branch, in the same agent session when the ACP agent can resume it (else a new session gets the full plan, question and answer). Prints one result line with `resumed_from`; `stats` counts the chain once. Example: `delegate resume 20261202-114802-69e0 --answer "use blue"` |
-| `delegate ask (--question FILE \| --message TEXT) [--profile p] [--repo dir] [--timeout d] [--events]`, `delegate ask --continue <run-id> (--question FILE \| --message TEXT)` | ask another model to challenge a plan or idea, read-only (see "Second opinion" below) |
+| `delegate ask (--question FILE \| --message TEXT) [--facts] [--profile p] [--repo dir] [--timeout d] [--events]`, `delegate ask --continue <run-id> (--question FILE \| --message TEXT)` | ask another model to challenge a plan or idea, or with `--facts` to answer a question about the code, read-only (see "Second opinion" below) |
 | `delegate fan <manifest.yaml> [--parallel N] [--events]` | one feature across several repos: one run per slice, in parallel, one group result line (see "Several repos" below) |
 | `delegate status <run-id\|group>` | print the stored result of a run, or the newest group result |
 | `delegate review <run-id> accepted\|needs-fixes\|failed [note]` | record how the review of a run went (`runs/<id>/review.json`; a later verdict replaces it) |
@@ -290,6 +290,21 @@ result has `continued_from`. Only an ask with status `ok` can be continued.
 An ask that ends with an empty answer is `failed`, with the reason in `error`; to retry
 a follow-up, continue the last `ok` ask again.
 Treat the answer as input, not a verdict.
+
+`--facts` asks a plain question about the code instead: "which functions write to the
+database?". The model answers only that, with exact names and `path:line`, and gives no
+advice. Use it so that your main agent doesn't have to load large files. The result has
+`"facts": true`, and follow-ups keep the mode (`--facts` is refused with `--continue`).
+Read the code itself before you edit it: the answer can be wrong or incomplete.
+
+```bash
+delegate ask --facts --profile claude-haiku --message "Which functions take a lock, and which lock?"
+```
+
+The model sees the last commit only. If the repo has uncommitted or untracked files, delegate
+says so on stderr and sets `"dirty": true`: commit first if the question is about them. A
+follow-up works in the same worktree, so it doesn't see what you committed since either: start
+a new ask for that.
 
 ### Several repos: `delegate fan`
 
@@ -368,7 +383,7 @@ In a JSON config, use absolute paths, because desktop apps don't read your shell
 | `delegate_cancel` | stop a run and return what it changed so far |
 | `delegate_resume` | answer the question of a `needs_input` run |
 | `delegate_diff` | what a finished run changed, in pages when it is long |
-| `delegate_ask` | a second opinion from another model, in its own worktree; `continue` sends a follow-up |
+| `delegate_ask` | a second opinion from another model, or with `facts` an answer about the code, in its own worktree; `continue` sends a follow-up |
 | `delegate_review` | record the verdict on a run |
 | `delegate_stats` | compare profiles over the past runs in the allowed repositories |
 | `delegate_profiles` | the profiles you configured, and which are installed |

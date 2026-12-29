@@ -45,6 +45,7 @@ type result struct {
 	ResumedSession bool           `json:"resumed_session,omitempty"` // the agent session was resumed (false: a new session got the full prompt)
 	Group          string         `json:"group,omitempty"`           // the `delegate fan` group this run is a slice of
 	Kind           string         `json:"kind,omitempty"`            // "ask" for `delegate ask`; absent for runs
+	Facts          bool           `json:"facts,omitempty"`           // `ask --facts`: a question about the code, not a review
 	Answer         string         `json:"answer,omitempty"`          // an ask's reply
 	ContinuedFrom  string         `json:"continued_from,omitempty"`  // the ask this one follows up
 	Question       string         `json:"question,omitempty"`        // what the worker needs answered

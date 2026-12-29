@@ -26,10 +26,11 @@ type mcpDiffInput struct {
 }
 
 type mcpAskInput struct {
-	Question       string `json:"question" jsonschema:"the plan or idea to challenge, with all the context needed; the reviewer can read the repository"`
+	Question       string `json:"question" jsonschema:"the plan or idea to challenge, or with facts the question about the code, with all the context needed; the reviewer can read the repository"`
+	Facts          bool   `json:"facts,omitempty" jsonschema:"true for a plain question about the code: the answer has only facts with path:line, no review; not with continue"`
 	Repo           string `json:"repo,omitempty" jsonschema:"absolute path of the git repository; required unless continue is set"`
 	Profile        string `json:"profile,omitempty" jsonschema:"reviewer profile name from delegate_profiles, best one with another model than yours; the user's default when omitted"`
-	Continue       string `json:"continue,omitempty" jsonschema:"run_id of a finished ask to send a follow-up to; repo and profile stay the same"`
+	Continue       string `json:"continue,omitempty" jsonschema:"run_id of a finished ask to send a follow-up to; repo, profile and facts stay the same"`
 	TimeoutMinutes int    `json:"timeout_minutes,omitempty" jsonschema:"stop the reviewer after this many minutes (1-240; default: the profile's)"`
 }
 
@@ -65,7 +66,7 @@ func (s *mcpServer) addReviewTools(server *mcp.Server) {
 	}, s.diff)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "delegate_ask",
-		Description: "Ask another model to challenge a plan or idea before you commit to it. The reviewer is told to change nothing and works in its own worktree. Returns a run_id at once; delegate_status then gives its answer. Send a follow-up with continue. The answer is input for your decision, not a verdict.",
+		Description: "Ask another model to challenge a plan or idea before you commit to it, or with facts to answer a question about the code so you need not read large files yourself. It sees the last commit: dirty in the result means uncommitted changes were left out. The reviewer is told to change nothing and works in its own worktree. Returns a run_id at once; delegate_status then gives its answer. Send a follow-up with continue. The answer is input for your decision, not a verdict.",
 	}, s.ask)
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "delegate_review",
@@ -158,7 +159,7 @@ func (s *mcpServer) ask(ctx context.Context, _ *mcp.CallToolRequest, in mcpAskIn
 	if err != nil {
 		return nil, nil, err
 	}
-	f := askFlags{message: in.Question, profile: in.Profile, continueID: in.Continue, timeout: timeout}
+	f := askFlags{message: in.Question, facts: in.Facts, profile: in.Profile, continueID: in.Continue, timeout: timeout}
 	if in.Continue == "" {
 		if f.repo, err = s.checkRepo(ctx, in.Repo); err != nil {
 			return nil, nil, err
@@ -166,6 +167,9 @@ func (s *mcpServer) ask(ctx context.Context, _ *mcp.CallToolRequest, in mcpAskIn
 	} else {
 		if in.Repo != "" || in.Profile != "" {
 			return nil, nil, errors.New("leave out repo and profile with continue: the conversation keeps its profile and worktree")
+		}
+		if in.Facts {
+			return nil, nil, errors.New("leave out facts with continue: the conversation stays what it was, facts or review")
 		}
 		if _, err := s.stored(ctx, in.Continue); err != nil {
 			return nil, nil, err

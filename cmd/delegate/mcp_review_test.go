@@ -152,6 +152,23 @@ func TestMCP_AskAnswersAndContinues(t *testing.T) {
 	assert.Equal(t, first["workdir"], second["workdir"])
 }
 
+func TestMCP_AskForFacts(t *testing.T) {
+	e := newMCPEnv(t, fakeWorker(echoPrompt))
+
+	started, isErr := e.call("delegate_ask", map[string]any{"question": "Which?", "repo": e.repo, "profile": "fake", "facts": true})
+	require.False(t, isErr, started)
+	first := e.finished(started["run_id"])
+	next, isErr := e.call("delegate_ask", map[string]any{"question": "And?", "continue": first["run_id"]})
+	require.False(t, isErr, next)
+	second := e.finished(next["run_id"])
+
+	for _, res := range []map[string]any{first, second} {
+		assert.Equal(t, true, res["facts"])
+		answer, _ := res["answer"].(string)
+		assert.True(t, strings.HasPrefix(answer, strings.TrimSpace(runner.FactsContract)), answer)
+	}
+}
+
 func TestMCP_AskRefusals(t *testing.T) {
 	outside := gittest.InitRepo(t)
 	e := newMCPEnv(t, fakeWorker("echo hi"))
@@ -168,6 +185,7 @@ func TestMCP_AskRefusals(t *testing.T) {
 		{name: "no repo", args: map[string]any{"question": "q"}, want: "absolute path"},
 		{name: "outside", args: map[string]any{"question": "q", "repo": outside}, want: "outside the folders"},
 		{name: "continue with a repo", args: map[string]any{"question": "q", "repo": e.repo, "continue": run.RunID}, want: "keeps its profile"},
+		{name: "continue with facts", args: map[string]any{"question": "q", "facts": true, "continue": run.RunID}, want: "leave out facts"},
 		{name: "continue a run", args: map[string]any{"question": "q", "continue": run.RunID}, want: "not a finished ask"},
 		{name: "continue another repo's ask", args: map[string]any{"question": "q", "continue": hidden.RunID}, want: "no run"},
 	}
