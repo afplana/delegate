@@ -23,6 +23,9 @@ type Options struct {
 	InPlace bool
 	// WorktreeRoot is the parent directory for new worktrees. Unused when InPlace.
 	WorktreeRoot string
+	// IncludeDirty copies the repo's uncommitted and untracked files, but not the
+	// ignored ones, for LoadSnapshot. Unused when InPlace.
+	IncludeDirty bool
 }
 
 // Workspace is a prepared directory plus what it started from.
@@ -32,8 +35,11 @@ type Workspace struct {
 	// Base is the commit the worker started from; Changes diffs against it.
 	Base string
 	// Dirty is true when the repo had uncommitted or untracked files. In a new
-	// worktree the worker never saw them; in place, Changes includes them.
+	// worktree the worker sees them only through Snapshot; in place, Changes includes them.
 	Dirty bool
+	// Snapshot is the git tree with Base plus the repo's uncommitted work. When set,
+	// Changes diffs against it instead of Base. Empty unless IncludeDirty found any.
+	Snapshot string
 	// GitDir is Dir's git directory as the main repo recorded it. A worker can
 	// rewrite Dir's .git file, so that is never followed. Empty in the user's own
 	// checkout.
@@ -51,8 +57,8 @@ const cancelGrace = 2 * time.Second
 
 // Prepare creates a worktree on branch delegate/<RunID> from the repo's HEAD,
 // or with InPlace returns the repo itself after checking its branch.
-// Uncommitted changes in the repo are not copied into a new worktree; Dirty
-// says whether there were any.
+// Dirty says whether the repo had uncommitted changes. They are not in a new
+// worktree; with IncludeDirty, LoadSnapshot puts a copy there.
 func Prepare(ctx context.Context, opts Options) (Workspace, error) {
 	repo := opts.Repo
 	base, err := repo.git(ctx, "rev-parse", "HEAD")
@@ -75,6 +81,12 @@ func Prepare(ctx context.Context, opts Options) (Workspace, error) {
 		return Workspace{Dir: repo.Top, Branch: branch, Base: base, Dirty: dirty, GitDir: repo.gitDir}, nil
 	}
 
+	var tree string
+	if dirty && opts.IncludeDirty {
+		if tree, err = repo.writeSnapshot(ctx); err != nil {
+			return Workspace{}, fmt.Errorf("copy uncommitted changes: %w", err)
+		}
+	}
 	branch := "delegate/" + opts.RunID
 	dir := filepath.Join(opts.WorktreeRoot, opts.RunID)
 	if _, err := repo.git(ctx, "worktree", "add", "-b", branch, dir, base); err != nil {
@@ -84,7 +96,7 @@ func Prepare(ctx context.Context, opts Options) (Workspace, error) {
 	if err != nil {
 		return Workspace{}, err
 	}
-	return Workspace{Dir: dir, Branch: branch, Base: base, Dirty: dirty, GitDir: gitDir}, nil
+	return Workspace{Dir: dir, Branch: branch, Base: base, Dirty: dirty, Snapshot: tree, GitDir: gitDir}, nil
 }
 
 // ignoreNested keeps git from running status inside nested repos, whose
@@ -97,11 +109,15 @@ const shortNested = "--submodule=short"
 
 // git runs git on the workspace after a worker may have changed it.
 func (w Workspace) git(ctx context.Context, stdin io.Reader, args ...string) (string, error) {
+	return w.gitEnv(ctx, nil, stdin, args...)
+}
+
+func (w Workspace) gitEnv(ctx context.Context, env []string, stdin io.Reader, args ...string) (string, error) {
 	base := []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "-c", "core.quotePath=false"}
 	if w.GitDir != "" {
 		base = append(base, "--git-dir="+w.GitDir, "--work-tree="+w.Dir)
 	}
-	return gitOutput(ctx, w.Dir, stdin, append(base, args...)...)
+	return gitOutput(ctx, w.Dir, env, stdin, append(base, args...)...)
 }
 
 // Existing returns the workspace of an earlier run so work can continue in
@@ -138,7 +154,7 @@ func (w Workspace) CheckGitFile() error {
 	return checkGitFile(w.Dir, w.GitDir)
 }
 
-// Changes lists files that differ from Base, committed or not, including new
+// Changes lists files that differ from Base, or from Snapshot if set, committed or not, including new
 // untracked files, plus git's one-line diffstat. Empty when nothing changed.
 func (w Workspace) Changes(ctx context.Context) (Changes, error) {
 	// Intent-to-add makes untracked files visible to git diff without staging their
@@ -153,11 +169,11 @@ func (w Workspace) Changes(ctx context.Context) (Changes, error) {
 			return Changes{}, err
 		}
 	}
-	names, err := w.git(ctx, nil, "diff", ignoreNested, shortNested, "--name-only", w.Base)
+	names, err := w.git(ctx, nil, "diff", ignoreNested, shortNested, "--name-only", w.start())
 	if err != nil {
 		return Changes{}, err
 	}
-	stat, err := w.git(ctx, nil, "diff", ignoreNested, shortNested, "--shortstat", w.Base)
+	stat, err := w.git(ctx, nil, "diff", ignoreNested, shortNested, "--shortstat", w.start())
 	if err != nil {
 		return Changes{}, err
 	}
@@ -170,11 +186,11 @@ func (w Workspace) Changes(ctx context.Context) (Changes, error) {
 	return Changes{Files: files, Diffstat: stat}, nil
 }
 
-// Diff returns the changes since Base as a patch, only those of path if it is
+// Diff returns the changes since Base or Snapshot as a patch, only those of path if it is
 // not empty. New files are in it once Changes has run. Diff programs set in git
 // config do not run; clean filters, such as Git LFS, do.
 func (w Workspace) Diff(ctx context.Context, path string) (string, error) {
-	args := []string{"diff", ignoreNested, shortNested, "--no-ext-diff", "--no-textconv", "--no-color", w.Base, "--"}
+	args := []string{"diff", ignoreNested, shortNested, "--no-ext-diff", "--no-textconv", "--no-color", w.start(), "--"}
 	if path != "" {
 		args = append(args, ":(top,literal)"+path)
 	}
@@ -183,14 +199,15 @@ func (w Workspace) Diff(ctx context.Context, path string) (string, error) {
 
 // git is gitOutput without the surrounding white space.
 func git(ctx context.Context, dir string, args ...string) (string, error) {
-	out, err := gitOutput(ctx, dir, nil, args...)
+	out, err := gitOutput(ctx, dir, nil, nil, args...)
 	return strings.TrimSpace(out), err
 }
 
-// gitOutput runs git in dir and returns its stdout. On failure the error
+// gitOutput runs git in dir, with env added, and returns its stdout. On failure the error
 // carries git's stderr, which is where git explains what went wrong.
-func gitOutput(ctx context.Context, dir string, stdin io.Reader, args ...string) (string, error) {
+func gitOutput(ctx context.Context, dir string, env []string, stdin io.Reader, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...) //nolint:gosec // G204: fixed binary, exec passes args without a shell
+	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdin = stdin
 	// Its own process group, so Ctrl-C in a terminal reaches only delegate, which
 	// then still lists the changes of the canceled run.

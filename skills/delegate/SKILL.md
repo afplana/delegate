@@ -138,8 +138,11 @@ in), or the status if there is none, and never report it as agreement. If a poin
 `delegate ask --continue <run_id> --message "..."`, citing the code that shows
 it. Then decide yourself: the answer is input, never a verdict.
 
-The reviewer sees the last commit only. If the result has `"dirty": true`,
-uncommitted changes were left out: say so, and don't trust the answer for them.
+The reviewer sees the last commit only. When the question is about work that is
+not committed, add `--include-dirty`, after checking with `git status` that no
+untracked file holds secrets: it goes to that model too. If the result has
+`"dirty": true` without `snapshot`, uncommitted changes were left out: say so,
+and don't trust the answer for them.
 
 ## Reading large files cheaply
 

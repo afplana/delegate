@@ -169,6 +169,21 @@ func TestMCP_AskForFacts(t *testing.T) {
 	}
 }
 
+func TestMCP_AskCanIncludeUncommittedWork(t *testing.T) {
+	e := newMCPEnv(t, fakeWorker(`cat draft.txt; echo mine > mine.txt`))
+	require.NoError(t, os.WriteFile(filepath.Join(e.repo, "draft.txt"), []byte("draft\n"), 0o600))
+
+	started, isErr := e.call("delegate_ask", map[string]any{"question": "q", "repo": e.repo, "profile": "fake", "include_dirty": true})
+	require.False(t, isErr, started)
+	res := e.finished(started["run_id"])
+	diff, isErr := e.text("delegate_diff", map[string]any{"run_id": res["run_id"]})
+
+	assert.False(t, isErr, diff)
+	assert.Contains(t, res["answer"], "draft")
+	assert.Contains(t, diff, "+mine")
+	assert.NotContains(t, diff, "draft.txt", "the user's own work is not the reviewer's change")
+}
+
 func TestMCP_AskRefusals(t *testing.T) {
 	outside := gittest.InitRepo(t)
 	e := newMCPEnv(t, fakeWorker("echo hi"))
@@ -186,6 +201,7 @@ func TestMCP_AskRefusals(t *testing.T) {
 		{name: "outside", args: map[string]any{"question": "q", "repo": outside}, want: "outside the folders"},
 		{name: "continue with a repo", args: map[string]any{"question": "q", "repo": e.repo, "continue": run.RunID}, want: "keeps its profile"},
 		{name: "continue with facts", args: map[string]any{"question": "q", "facts": true, "continue": run.RunID}, want: "leave out facts"},
+		{name: "continue with include_dirty", args: map[string]any{"question": "q", "include_dirty": true, "continue": run.RunID}, want: "leave out include_dirty"},
 		{name: "continue a run", args: map[string]any{"question": "q", "continue": run.RunID}, want: "not a finished ask"},
 		{name: "continue another repo's ask", args: map[string]any{"question": "q", "continue": hidden.RunID}, want: "no run"},
 	}

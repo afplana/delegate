@@ -261,7 +261,7 @@ git worktree remove <workdir> && git branch -d <branch>
 |---|---|
 | `delegate run` | run one task with one profile (above) |
 | `delegate resume <run-id> --answer "..." [--verify cmd]... [--timeout d] [--events]` | answer a `needs_input` run: continues in the same worktree and branch, in the same agent session when the ACP agent can resume it (else a new session gets the full plan, question and answer). Prints one result line with `resumed_from`; `stats` counts the chain once. Example: `delegate resume 20261202-114802-69e0 --answer "use blue"` |
-| `delegate ask (--question FILE \| --message TEXT) [--facts] [--profile p] [--repo dir] [--timeout d] [--events]`, `delegate ask --continue <run-id> (--question FILE \| --message TEXT)` | ask another model to challenge a plan or idea, or with `--facts` to answer a question about the code, read-only (see "Second opinion" below) |
+| `delegate ask (--question FILE \| --message TEXT) [--facts] [--include-dirty] [--profile p] [--repo dir] [--timeout d] [--events]`, `delegate ask --continue <run-id> (--question FILE \| --message TEXT)` | ask another model to challenge a plan or idea, or with `--facts` to answer a question about the code, read-only (see "Second opinion" below) |
 | `delegate fan <manifest.yaml> [--parallel N] [--events]` | one feature across several repos: one run per slice, in parallel, one group result line (see "Several repos" below) |
 | `delegate status <run-id\|group>` | print the stored result of a run, or the newest group result |
 | `delegate review <run-id> accepted\|needs-fixes\|failed [note]` | record how the review of a run went (`runs/<id>/review.json`; a later verdict replaces it) |
@@ -302,9 +302,18 @@ delegate ask --facts --profile claude-haiku --message "Which functions take a lo
 ```
 
 The model sees the last commit only. If the repo has uncommitted or untracked files, delegate
-says so on stderr and sets `"dirty": true`: commit first if the question is about them. A
-follow-up works in the same worktree, so it doesn't see what you committed since either: start
-a new ask for that.
+says so on stderr and sets `"dirty": true`. If the question is about them, add
+`--include-dirty`: the reviewer then works on a copy of your files as they are now, and can
+see what is new with `git diff HEAD`. Your checkout and staging area don't change.
+
+- Untracked files go to the model too, unless git ignores them. Check `git status` for secrets.
+- Files inside submodules and nested repos are not copied, and files you marked
+  `assume-unchanged` or `skip-worktree` are copied as git last recorded them.
+- The result has `snapshot`, the git tree of the copy, and `files_changed` has only what the
+  reviewer changed. `clean` removes the copy, unless something in it changed.
+
+A follow-up works in the same worktree, so it doesn't see what you changed since: start a new
+ask for that.
 
 ### Several repos: `delegate fan`
 
@@ -414,6 +423,8 @@ minutes by default. Custom profiles: see the config file above.
 - `--in-place` works in your checkout instead (refused on `main`/`master`). Use it only with a
   worker you trust: it can change your repo's git config, which can name programs to run.
 - No progress output while the worker runs.
+- If your git config has a filter whose command is a script inside the repo, delegate runs the
+  worker's version of that script, outside its sandbox. Keep such scripts outside the repo.
 - Uncommitted edits inside a submodule are not listed in `files_changed` or the diff: looking
   for them would run programs that the submodule's git config names. New commits in it are listed.
 - `--verify` commands run with your rights, outside the worker's sandbox, and usually run code

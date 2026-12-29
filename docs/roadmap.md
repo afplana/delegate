@@ -64,7 +64,7 @@ Every card ends the same way: `make check` green, then a commit.
 | `delegate mcp`: long runs as MCP Tasks (blocked on the Go SDK) | ⬜ [#41](https://github.com/afplana/delegate/issues/41) |
 | Login errors: `ask` reports them in `error`, `doctor` says when a login is not checked | ✅ [#61](https://github.com/afplana/delegate/issues/61) (Done 2026-12-28) |
 | `delegate ask --facts`: a question about the code, answered without a review | ✅ [#63](https://github.com/afplana/delegate/issues/63) (Done 2026-12-29) |
-| `delegate ask` says when it can't see uncommitted changes (`--include-dirty` still open) | ⬜ [#60](https://github.com/afplana/delegate/issues/60) |
+| `delegate ask` says when it can't see uncommitted changes, and `--include-dirty` shows them | ✅ [#60](https://github.com/afplana/delegate/issues/60) (Done 2026-12-29) |
 | Best-of-N: parallel runs, each verified, ranked | ⬜ [#42](https://github.com/afplana/delegate/issues/42) (card 34) |
 | Escalation ladder named by the caller | ⬜ [#43](https://github.com/afplana/delegate/issues/43) (card 35) |
 | `delegate a2a serve`: delegate as an A2A agent | ⬜ [#44](https://github.com/afplana/delegate/issues/44) (card 36) |

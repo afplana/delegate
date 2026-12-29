@@ -29,7 +29,7 @@ Plan with Opus and code with Sonnet, plan with Opus and code with Cursor — sam
 ```
 delegate run --task plan.md [--profile claude-sonnet] [--repo .] [--in-place] [--timeout 30m] [--verify <cmd>]... [--events]   # v1
 delegate resume <run-id> --answer "..." [--verify <cmd>]... [--timeout 30m] [--events]    # card 32: answer a needs_input run in the same worktree
-delegate ask (--question FILE|--message TEXT) [--facts] [--profile p] [--repo .] [--timeout d] [--events]   # #38: read-only second opinion
+delegate ask (--question FILE|--message TEXT) [--facts] [--include-dirty] [--profile p] [--repo .] [--timeout d] [--events]   # #38: read-only second opinion
 delegate ask --continue <run-id> (--question FILE|--message TEXT) [--timeout d] [--events]        # follow-up in the same conversation
 delegate fan <manifest.yaml> [--parallel N] [--events]                                    # #39: one run per repo, in parallel, one group result
 delegate status <run-id|group>                                                            # print a stored run or group result
@@ -413,6 +413,18 @@ another model and returns its answer in the one-line result: `"kind": "ask"`,
   delegate warns on stderr and sets `dirty` (issue #60), because unlike a run there is no
   diff afterwards that would show the mismatch. A follow-up reuses the worktree, so it
   repeats both.
+- **`--include-dirty`** (issue #60) copies the uncommitted work into the new worktree.
+  `Repo.writeSnapshot` writes it as a git tree, through a copy of the index, so the user's checkout
+  and staging area stay as they are. Starting from the index keeps ignored files that were
+  added on purpose, and sparse checkouts. Untracked files are included, ignored ones are not,
+  and nothing runs inside nested repos. `LoadSnapshot` then puts the tree in the worktree,
+  staged but not committed: `git diff HEAD` shows the reviewer what is new, and the branch has
+  no commit that could be pushed by accident. The tree id is `snapshot` in the result;
+  `files_changed` and `delegate_diff` compare with it instead of `base`. Before `clean`
+  removes such a worktree it takes the copy out again, but only if nothing differs from
+  `snapshot`, staged or not, and with a `read-tree -m` that refuses to overwrite a file saved in
+  that moment. Otherwise git refuses to remove the worktree, as for any other change. The
+  copied contents stay in the repo's object store until `git gc` drops them.
 - **No answer is `failed`.** When the agent ends normally but the reply is empty, the
   status is `failed` and `error` says so, for every profile: some CLIs exit 0 when they
   stopped early (issue #51). Only an empty reply is detected, not an unfinished one
@@ -548,7 +560,7 @@ about one.
   most 40 kB per call, cut at a line end; `offset` continues and `path` narrows. External
   diff programs and text conversion are off.
 - `delegate_ask` runs in the background and counts toward the limits like a run. A client
-  does not see the stderr warning about uncommitted changes, only `dirty`.
+  does not see the stderr warning about uncommitted changes, only `dirty`. `include_dirty` is `--include-dirty`.
 - `delegate_stats` counts only runs in repos the client may use, so its figures can
   differ from `delegate stats`. Runs of deleted repos are left out too.
 - `delegate_review` replaces an earlier verdict, as the CLI does.
@@ -579,6 +591,9 @@ between `clean`'s check and `git worktree remove`, which reads that file itself.
 Clean filters from the user's own git config, such as Git LFS, still run. A worker that
 can write outside its worktree can change that config; delegate does not protect against
 it.
+A filter whose command is a file in the repo (`filter.x.clean = ./clean.sh`) runs the
+worker's version of that file, outside its sandbox, when delegate lists the changes. Use
+filter commands from outside the repo.
 
 **Workdir lock.** Every run and ask holds a non-blocking `flock` on its worktree until
 the result is saved, so two processes never work in it at once and `clean` keeps it. This
