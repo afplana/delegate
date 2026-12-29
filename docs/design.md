@@ -411,7 +411,8 @@ another model and returns its answer in the one-line result: `"kind": "ask"`,
   2494. Both facts answers were correct and gave no advice.
 - **Uncommitted changes are not seen.** The worktree is made from `HEAD`. On a dirty repo
   delegate warns on stderr and sets `dirty` (issue #60), because unlike a run there is no
-  diff afterwards that would show the mismatch. A follow-up keeps the first turn's commit.
+  diff afterwards that would show the mismatch. A follow-up reuses the worktree, so it
+  repeats both.
 - **No answer is `failed`.** When the agent ends normally but the reply is empty, the
   status is `failed` and `error` says so, for every profile: some CLIs exit 0 when they
   stopped early (issue #51). Only an empty reply is detected, not an unfinished one

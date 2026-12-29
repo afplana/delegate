@@ -303,7 +303,8 @@ delegate ask --facts --profile claude-haiku --message "Which functions take a lo
 
 The model sees the last commit only. If the repo has uncommitted or untracked files, delegate
 says so on stderr and sets `"dirty": true`: commit first if the question is about them. A
-follow-up still sees the commit its conversation started from.
+follow-up works in the same worktree, so it doesn't see what you committed since either: start
+a new ask for that.
 
 ### Several repos: `delegate fan`
 

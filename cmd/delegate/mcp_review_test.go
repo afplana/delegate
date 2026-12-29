@@ -164,7 +164,8 @@ func TestMCP_AskForFacts(t *testing.T) {
 
 	for _, res := range []map[string]any{first, second} {
 		assert.Equal(t, true, res["facts"])
-		assert.Contains(t, res["answer"], strings.TrimSpace(runner.FactsContract))
+		answer, _ := res["answer"].(string)
+		assert.True(t, strings.HasPrefix(answer, strings.TrimSpace(runner.FactsContract)), answer)
 	}
 }
 

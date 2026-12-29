@@ -392,6 +392,20 @@ func TestAsk_ContinueKeepsTheMode(t *testing.T) {
 	}
 }
 
+func TestAsk_AFactsSessionThatIsGoneIsReplayedAsFacts(t *testing.T) {
+	e := newResumeEnv(t)
+	_, first, stderr := e.ask(acpWorker(t, acptest.Script{Chunks: []string{"a"}}),
+		"--repo", e.repo, "--profile", "fake", "--facts", "--message", "one")
+	require.Equal(t, "ok", first.Status, stderr)
+	require.NoError(t, os.WriteFile(filepath.Join(first.LogDir, "session.json"), []byte(`{"session_id":"gone"}`), 0o600))
+
+	_, res, stderr := e.ask(acpWorker(t, acptest.Script{Resume: "resume", Chunks: []string{"b"}}), "--continue", first.RunID, "--message", "two")
+
+	assert.Equal(t, "ok", res.Status, stderr)
+	assert.False(t, res.ResumedSession)
+	assert.True(t, strings.HasPrefix(readFile(t, filepath.Join(res.LogDir, "prompt.md")), runner.FactsContract))
+}
+
 func TestAsk_AResumedSessionIsRemindedOfTheMode(t *testing.T) {
 	for _, facts := range []bool{true, false} {
 		t.Run(fmt.Sprintf("facts %t", facts), func(t *testing.T) {
@@ -431,4 +445,10 @@ func TestAsk_SaysWhenItCannotSeeUncommittedChanges(t *testing.T) {
 	assert.NotContains(t, res.Answer, "draft.txt")
 	assert.Contains(t, stderr, warning)
 	assert.Contains(t, stderr, res.Base)
+
+	code, next, stderr := e.ask(profiles, "--continue", res.RunID, "--message", "q2")
+
+	assert.Equal(t, 0, code)
+	assert.True(t, next.Dirty, "the follow-up does not see them either")
+	assert.Contains(t, stderr, warning)
 }

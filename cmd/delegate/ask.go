@@ -165,6 +165,7 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 			return fail(err)
 		}
 		res.Profile, res.Repo, res.Facts = orig.Profile, orig.Repo, orig.Facts
+		res.Dirty = orig.Dirty // the worktree is still the one made then
 		repo, err = storeIn(state).Open(ctx, orig.Repo)
 		if err != nil {
 			return fail(fmt.Errorf("repo %s of run %s: %w", orig.Repo, f.continueID, err))
@@ -232,15 +233,15 @@ func prepareAsk(ctx context.Context, f askFlags, cfg config.Config, stdin io.Rea
 			return fail(err)
 		}
 		res.Dirty = ws.Dirty
-		if ws.Dirty {
-			fmt.Fprintf(stderr, "delegate: the repo has uncommitted or untracked files: the reviewer does not see them, only the last commit (%s)\n", ws.Base)
-		}
 		// Before saveOrigin: clean leaves a worktree without a record alone.
 		if unlock, err = lockWorkdir(ws.Dir); err != nil {
 			return fail(err)
 		}
 	}
 	res.Workdir, res.Branch, res.Base, res.GitDir = ws.Dir, ws.Branch, ws.Base, ws.GitDir
+	if res.Dirty {
+		fmt.Fprintf(stderr, "delegate: the repo had uncommitted or untracked files when this conversation started: the reviewer does not see them, only commit %s\n", ws.Base)
+	}
 	if err := saveOrigin(res); err != nil {
 		return fail(err)
 	}
