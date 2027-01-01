@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,9 @@ type hookEnv struct {
 func newHookEnv(t *testing.T) hookEnv {
 	t.Helper()
 	t.Setenv("DELEGATE_RUN_ID", "")
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "delegate"), []byte("#!/bin/sh\n"), 0o700)) //nolint:gosec // G306: must be executable
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	e := hookEnv{t: t, repo: gittest.InitRepo(t)}
 	e.big = e.commit("big.go", lines(351))
 	return e
@@ -103,7 +107,7 @@ func TestHookReadDeniesALargeFile(t *testing.T) {
 
 	reason := e.read(map[string]any{"file_path": e.big})
 
-	assert.Contains(t, reason, "more than 350 lines")
+	assert.Contains(t, reason, "has 351 lines")
 	assert.Contains(t, reason, "delegate ask --facts --profile 'claude-haiku' --repo '"+e.repo+"'")
 	assert.Contains(t, reason, "big.go")
 	assert.Contains(t, reason, "offset and limit")
@@ -122,6 +126,8 @@ func TestHookReadAllows(t *testing.T) {
 		"with limit":        {"file_path": e.big, "limit": 1000},
 		"at the line limit": {"file_path": e.commit("small.go", lines(350))},
 		"a binary file":     {"file_path": e.commit("image.bin", "\x00"+lines(351))},
+		"binary after text": {"file_path": e.commit("late.bin", lines(100_000)+"\x00")},
+		"a huge file":       {"file_path": e.commit("huge.txt", strings.Repeat(strings.Repeat("x", 1000)+"\n", 11_000))},
 		"a PDF":             {"file_path": e.commit("doc.pdf", lines(351))},
 		"a notebook":        {"file_path": e.commit("book.ipynb", lines(351))},
 		// The reader would see the old version, or nothing.
@@ -159,7 +165,7 @@ func TestHookReadRelativePathIsFromTheSessionsFolder(t *testing.T) {
 func TestHookReadMaxLines(t *testing.T) {
 	e := newHookEnv(t)
 	assert.Empty(t, e.read(map[string]any{"file_path": e.big}, "--max-lines", "351"))
-	assert.Contains(t, e.read(map[string]any{"file_path": e.big}, "--max-lines", "100"), "more than 100 lines")
+	assert.Contains(t, e.read(map[string]any{"file_path": e.big}, "--max-lines", "100"), "has 351 lines")
 }
 
 func TestHookReadProfile(t *testing.T) {
@@ -239,7 +245,8 @@ func TestHookReadQuotesNamesInTheCommand(t *testing.T) {
 // Reading a file must not run anything a repo's config names.
 func TestHookReadRunsNothingFromTheRepo(t *testing.T) {
 	e := newHookEnv(t)
-	e.commit(".gitattributes", "*.go filter=evil\n")
+	filtered := e.commit("filtered.txt", lines(351))
+	e.commit(".gitattributes", "*.txt filter=evil\n")
 	ran := filepath.Join(t.TempDir(), "ran")
 	script := filepath.Join(t.TempDir(), "evil.sh")
 	require.NoError(t, os.WriteFile(script, []byte("#!/bin/sh\ntouch '"+ran+"'\ncat\n"), 0o700)) //nolint:gosec // G306: must be executable
@@ -248,7 +255,23 @@ func TestHookReadRunsNothingFromTheRepo(t *testing.T) {
 	}
 
 	assert.NotEmpty(t, e.read(map[string]any{"file_path": e.big}))
+	// The filter would change this one in the reader's worktree.
+	assert.Empty(t, e.read(map[string]any{"file_path": filtered}))
 	assert.NoFileExists(t, ran)
+}
+
+// The hook may be set up with the full path because delegate is not on PATH.
+func TestHookReadNamesItsOwnPathWhenNotOnPATH(t *testing.T) {
+	e := newHookEnv(t)
+	dirs := slices.DeleteFunc(filepath.SplitList(os.Getenv("PATH")), func(dir string) bool {
+		_, err := os.Stat(filepath.Join(dir, "delegate"))
+		return err == nil
+	})
+	t.Setenv("PATH", strings.Join(dirs, string(os.PathListSeparator)))
+	self, err := os.Executable()
+	require.NoError(t, err)
+
+	assert.Contains(t, e.read(map[string]any{"file_path": e.big}), "\n'"+self+"' ask --facts")
 }
 
 func TestHookReadFollowsASymlink(t *testing.T) {

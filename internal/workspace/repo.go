@@ -207,22 +207,33 @@ func sameDir(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
-// IsCommitted reports whether the file rel has the same content on disk as in
-// HEAD. It compares object ids, so it runs no filter, and git fetches nothing:
-// the repo may be one whose config must not run programs. A file that a filter
-// or a line-ending setting changes on checkout therefore counts as different.
+// IsCommitted reports whether a new worktree of HEAD would hold the file rel
+// with the content it has on disk. It compares object ids, so it runs no
+// filter, and git fetches nothing: the repo may be one whose config must not
+// run programs. A file that has a filter is reported as different, because
+// only running it would tell. Line endings that git converts are not checked.
 func (r Repo) IsCommitted(ctx context.Context, rel string) bool {
-	id := func(args ...string) (string, error) {
+	run := func(args ...string) (string, error) {
 		env := []string{"GIT_NO_LAZY_FETCH=1"}
+		// check-attr reads the index, which starts this program.
+		args = append([]string{"-c", "core.fsmonitor=false"}, args...)
 		if r.gitDir == "" {
 			return gitOutput(ctx, r.Top, env, nil, args...)
 		}
 		return Workspace{Dir: r.Top, GitDir: r.gitDir, checkout: r.checkout}.gitEnv(ctx, env, nil, args...)
 	}
-	committed, err := id("rev-parse", "--verify", "--quiet", "HEAD:"+filepath.ToSlash(rel))
+	committed, err := run("rev-parse", "--verify", "--quiet", "HEAD:"+filepath.ToSlash(rel))
 	if err != nil {
 		return false
 	}
-	onDisk, err := id("hash-object", "--no-filters", "--", rel)
-	return err == nil && onDisk == committed
+	onDisk, err := run("hash-object", "--no-filters", "--", rel)
+	if err != nil || onDisk != committed {
+		return false
+	}
+	attr, err := run("check-attr", "-z", "filter", "--", rel)
+	if err != nil {
+		return false
+	}
+	fields := strings.Split(attr, "\x00") // path, "filter", value
+	return len(fields) > 2 && (fields[2] == "unspecified" || fields[2] == "unset")
 }

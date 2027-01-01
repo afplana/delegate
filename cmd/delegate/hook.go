@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -66,15 +67,15 @@ func runHook(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 	if _, err := findCommand(cfg, p, false); err != nil {
 		return 0 // nobody to ask
 	}
-	top, rel, ok := largeCommittedFile(ctx, call.path(), *maxLines)
+	file, ok := committedText(ctx, call.path(), *maxLines)
 	if !ok {
 		return 0
 	}
 
-	reason := fmt.Sprintf(`%s has more than %d lines, so reading all of it would fill your context. To learn something from it, ask a cheaper model:
-delegate ask --facts --profile %s --repo %s --message %s
+	reason := fmt.Sprintf(`%s has %d lines, so reading all of it would fill your context. To learn something from it, ask a cheaper model:
+%s ask --facts --profile %s --repo %s --message %s
 If you need the text itself (to edit it, to debug, or because it holds instructions), call Read again with offset and limit.`,
-		rel, *maxLines, shellQuote(p.Name), shellQuote(top), shellQuote("In "+rel+": <your question>"))
+		file.rel, file.lines, ownCommand(), shellQuote(p.Name), shellQuote(file.top), shellQuote("In "+file.rel+": <your question>"))
 	err = json.NewEncoder(stdout).Encode(map[string]any{
 		"hookSpecificOutput": map[string]string{
 			"hookEventName":            "PreToolUse",
@@ -110,67 +111,76 @@ func (c readCall) path() string {
 	return filepath.Join(c.Cwd, c.ToolInput.FilePath)
 }
 
-// largeCommittedFile reports whether path is a text file with more than
-// maxLines lines that `delegate ask` would see exactly as it is on disk, and
-// returns its repo and its path in there. Anything else, a file with
-// uncommitted changes included, is for the caller to read directly. So is
+// textFile is a file the hook refuses to load whole.
+type textFile struct {
+	top   string // its repo
+	rel   string // its path in the repo
+	lines int
+}
+
+// committedText returns the text file at path if it has more than maxLines
+// lines and `delegate ask` would see it as it is on disk. Anything else, a file
+// with uncommitted changes included, is for the caller to read directly. So is
 // every file that can't be checked.
-func largeCommittedFile(ctx context.Context, path string, maxLines int) (top, rel string, ok bool) {
+func committedText(ctx context.Context, path string, maxLines int) (textFile, bool) {
 	path, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return "", "", false
+		return textFile{}, false
 	}
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".pdf", ".ipynb": // Read renders these; their lines mean nothing
-		return "", "", false
+		return textFile{}, false
 	}
-	if !hasMoreLines(path, maxLines) {
-		return "", "", false
+	lines := countLines(path)
+	if lines <= maxLines {
+		return textFile{}, false
 	}
 	state, err := stateDir()
 	if err != nil {
-		return "", "", false
+		return textFile{}, false
 	}
 	repo, err := storeIn(state).Open(ctx, filepath.Dir(path))
 	if err != nil {
-		return "", "", false
+		return textFile{}, false
 	}
-	rel, err = filepath.Rel(repo.Top, path)
+	rel, err := filepath.Rel(repo.Top, path)
 	if err != nil || !repo.IsCommitted(ctx, rel) {
-		return "", "", false
+		return textFile{}, false
 	}
-	return repo.Top, rel, true
+	return textFile{top: repo.Top, rel: rel, lines: lines}, true
 }
 
-// hasMoreLines reports whether path is a text file with more than limit lines.
-func hasMoreLines(path string, limit int) bool {
+// maxHookBytes keeps the hook fast. Claude Code itself refuses to read a file
+// this large whole.
+const maxHookBytes = 10 << 20
+
+// countLines returns the number of lines of the text file at path, or 0 if it
+// is binary, too large or can't be read.
+func countLines(path string) int {
 	// Before opening: that would wait forever on a named pipe.
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-		return false
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxHookBytes {
+		return 0
 	}
-	f, err := os.Open(path) //nolint:gosec // G304: the file Claude is about to read
+	data, err := os.ReadFile(path) //nolint:gosec // G304: the file Claude is about to read
+	if err != nil || len(data) == 0 || bytes.IndexByte(data, 0) >= 0 {
+		return 0
+	}
+	// A last line without a newline counts too.
+	return bytes.Count(bytes.TrimSuffix(data, []byte{'\n'}), []byte{'\n'}) + 1
+}
+
+// ownCommand is how a shell starts this delegate: by name when it is on PATH,
+// which permission rules such as Bash(delegate ask:*) match, else by full path.
+func ownCommand() string {
+	if _, err := exec.LookPath("delegate"); err == nil {
+		return "delegate"
+	}
+	self, err := os.Executable()
 	if err != nil {
-		return false
+		return "delegate"
 	}
-	defer f.Close()
-	buf := make([]byte, 64*1024)
-	newlines := 0
-	for {
-		n, err := f.Read(buf)
-		chunk := buf[:n]
-		if bytes.IndexByte(chunk, 0) >= 0 {
-			return false // binary
-		}
-		count := bytes.Count(chunk, []byte{'\n'})
-		// More text after the last allowed newline is one more line.
-		if newlines+count > limit || (newlines+count == limit && n > 0 && !bytes.HasSuffix(chunk, []byte{'\n'})) {
-			return true
-		}
-		newlines += count
-		if err != nil {
-			return false
-		}
-	}
+	return shellQuote(self)
 }
 
 // shellQuote makes s one argument of a POSIX shell command.
