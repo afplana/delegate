@@ -69,8 +69,14 @@ func runAgy(ctx context.Context, profile Profile, task Task) (Result, error) {
 				return total, nil // what earlier turns said is still the best reply
 			}
 			total.Output = res.Output // e.g. why it crashed
+			said := strings.TrimSpace(res.Output)
+			if said == "" {
+				said = "no message; see stderr.log in log_dir"
+			}
 			if res.ExitCode == 0 {
-				total.Incomplete = fmt.Sprintf("agy printed no JSON result (the profile's args need --output-format json): %.300s", strings.TrimSpace(res.Output))
+				total.Incomplete = fmt.Sprintf("agy printed no JSON result (the profile's args need --output-format json): %.300s", said)
+			} else {
+				total.Incomplete = fmt.Sprintf("agy exited with code %d: %.300s", res.ExitCode, said)
 			}
 			return total, nil
 		}

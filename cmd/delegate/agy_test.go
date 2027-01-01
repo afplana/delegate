@@ -156,7 +156,7 @@ func TestAgy_CrashMessageIsTheError(t *testing.T) {
 	res := newAgyEnv(t, "echo 'not logged in'; exit 1").ask()
 	assert.Equal(t, "failed", res.Status)
 	assert.Equal(t, 1, res.ExitCode)
-	assert.Equal(t, "not logged in", res.Error)
+	assert.Contains(t, res.Error, "not logged in")
 }
 
 // Text from before the crash is not the reason for it.
@@ -167,11 +167,16 @@ func TestAgy_CrashOnContinueIsTheError(t *testing.T) {
 		"silent":         {"true", "exited with code 1"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			res := newAgyEnv(t, `if [ "$turn" = 1 ]; then `+echo(partial)+`; else `+tc.crash+`; exit 1; fi`).ask()
-			assert.Equal(t, "failed", res.Status)
-			assert.Contains(t, res.Error, tc.want)
-			assert.NotContains(t, res.Error, "partly done")
-			assert.Empty(t, res.Answer)
+			e := newAgyEnv(t, `if [ "$turn" = 1 ]; then `+echo(partial)+`; else `+tc.crash+`; exit 1; fi`)
+			asked := e.ask()
+			require.NoError(t, os.Remove(e.calls))
+			for _, res := range []result{asked, e.task()} {
+				assert.Equal(t, "failed", res.Status)
+				assert.Equal(t, 1, res.ExitCode)
+				assert.Contains(t, res.Error, tc.want)
+				assert.NotContains(t, res.Error, "partly done")
+				assert.Empty(t, res.Answer)
+			}
 		})
 	}
 }
