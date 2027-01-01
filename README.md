@@ -460,6 +460,33 @@ In a JSON config, use absolute paths, because desktop apps don't read your shell
 All three get the prompt on stdin, so plan size has no argv limit, and time out after 30
 minutes by default. Custom profiles: see the config file above.
 
+### Codex
+
+Codex is not built in. To use it, log in with `codex login` and add these profiles:
+
+```yaml
+# ~/.config/delegate/config.yaml
+profiles:
+  codex:
+    command: codex
+    args: ["exec", "--ignore-user-config", "--sandbox", "workspace-write", "--color", "never", "-"]
+    prompt_via: stdin
+    output: text
+    timeout: 30m
+
+  codex-ask:
+    command: codex
+    args: ["exec", "--ignore-user-config", "--sandbox", "read-only", "--color", "never", "-"]
+    prompt_via: stdin
+    output: text
+    timeout: 15m
+```
+
+`codex` is for `delegate run`: it can write in the worktree and in temporary folders, and has
+no network. `codex-ask` is for `delegate ask`: it can't write at all. `--ignore-user-config`
+keeps your own Codex settings and MCP servers out, so Codex uses its default model; add
+`"-m", "<model>"` to choose one. The result has no `usage`, because the output is plain text.
+
 ## Limitations
 
 - New worktrees start from `HEAD`: **commit first**, or uncommitted changes are invisible to the worker.
