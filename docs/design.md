@@ -28,6 +28,7 @@ Plan with Opus and code with Sonnet, plan with Opus and code with Cursor — sam
 
 ```
 delegate run --task plan.md [--profile claude-sonnet] [--repo .] [--in-place] [--timeout 30m] [--verify <cmd>]... [--events]   # v1
+delegate run --task plan.md (--n N|--profile a,b,c) --verify <cmd>... [...]               # #42: several runs of one plan, ranked
 delegate resume <run-id> --answer "..." [--verify <cmd>]... [--timeout 30m] [--events]    # card 32: answer a needs_input run in the same worktree
 delegate ask (--question FILE|--message TEXT) [--facts] [--include-dirty] [--profile p] [--repo .] [--timeout d] [--events]   # #38: read-only second opinion
 delegate ask --continue <run-id> (--question FILE|--message TEXT) [--timeout d] [--events]        # follow-up in the same conversation
@@ -560,6 +561,28 @@ Decisions:
 - **A buffered-channel semaphore plus `sync.WaitGroup`, not `errgroup`**: no new
   dependency, and a failing slice must not cancel the others.
 - **No nested fan**: a worker (`DELEGATE_RUN_ID` set) is refused, as for `run`.
+
+## Best of several runs (#42)
+
+`--n N` or `--profile a,b,c` runs one plan several times (at most 8) and prints a group result
+like `fan`'s, named `best-of-<n>`, with the runs ranked best first. The plan, the repo and every
+profile are checked before any worktree exists. All worktrees are made before the first worker
+starts, so a run that waits for its turn (three run at a time) has the same base as the others.
+
+Order: how the run ended, failed checks, `out_of_scope` files, changed lines. Ties keep the
+order of the command line.
+
+Decisions:
+
+- **Facts only.** delegate does not judge the code; the caller still reviews the first run.
+- **`--verify` is required.** Without a check the smallest diff would win, right or wrong.
+- **A run that changed nothing ranks below every run that did.** When the checks already passed
+  before the run, doing nothing would be the smallest diff.
+- **The caller names every run up front.** delegate never adds one, so "one task in, one result
+  out" holds: one group line, and no retry.
+- **Only the first run keeps `summary` and `tail`**, since the caller pays for every token.
+  `result.json` keeps both for each run.
+- **Not in `delegate mcp` yet**: its tools return one run.
 
 ## MCP server (#40)
 

@@ -125,11 +125,15 @@ func (l *stringList) Set(v string) error {
 // runTask implements `delegate run`. Flag mistakes print usage and return 2.
 // Anything after that prints a JSON result, so the caller always gets one.
 func runTask(ctx context.Context, args []string, stdout, stderr io.Writer, cfg config.Config) int {
-	var f runFlags
+	var (
+		f runFlags
+		n int
+	)
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.StringVar(&f.task, "task", "", "file with the plan for the worker (required)")
-	fs.StringVar(&f.profile, "profile", "", "worker profile (default: default_profile from the config, else "+config.DefaultProfile+")")
+	fs.StringVar(&f.profile, "profile", "", "worker profile (default: default_profile from the config, else "+config.DefaultProfile+"); a list like a,b,c runs the plan once with each and ranks the runs")
+	fs.IntVar(&n, "n", 1, "run the plan this many times with one profile and rank the runs (1..8; needs --verify)")
 	fs.StringVar(&f.repo, "repo", ".", "git repository to work on")
 	fs.BoolVar(&f.inPlace, "in-place", false, "work in --repo itself instead of a new worktree (refused on main/master)")
 	fs.DurationVar(&f.timeout, "timeout", 0, "stop the worker after this long (default: the profile's)")
@@ -142,6 +146,24 @@ func runTask(ctx context.Context, args []string, stdout, stderr io.Writer, cfg c
 		fmt.Fprintln(stderr, "delegate run: --task is required")
 		fs.Usage()
 		return 2
+	}
+	nSet := false
+	fs.Visit(func(fl *flag.Flag) { nSet = nSet || fl.Name == "n" })
+	profiles, err := bestProfiles(n, nSet, f.profile)
+	if err != nil {
+		fmt.Fprintf(stderr, "delegate run: %v\n", err)
+		return 2
+	}
+	if len(profiles) > 1 {
+		if len(f.verify) == 0 {
+			fmt.Fprintln(stderr, "delegate run: several runs need at least one --verify: without a check there is nothing to rank them by")
+			return 2
+		}
+		if f.inPlace {
+			fmt.Fprintln(stderr, "delegate run: several runs can't share --in-place: each needs its own worktree")
+			return 2
+		}
+		return runBest(ctx, f, profiles, cfg, stdout, stderr)
 	}
 
 	return emit(execute(ctx, f, cfg, stderr), stdout, stderr)

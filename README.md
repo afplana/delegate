@@ -97,7 +97,7 @@ It does **one round only**. There is no automatic fix loop; you pick the option.
 ## Use it directly
 
 ```bash
-delegate run --task plan.md --repo . [--profile cursor|claude-sonnet|claude-haiku] [--timeout 30m] [--in-place] [--verify "go test ./..." ...] [--events]
+delegate run --task plan.md --repo . [--profile cursor|claude-sonnet|claude-haiku] [--timeout 30m] [--in-place] [--verify "go test ./..." ...] [--events] [--n 3]
 ```
 
 The plan must have non-empty `# Goal`, `# Steps` and `# Acceptance criteria`
@@ -244,6 +244,32 @@ print only `started` and `finished`. Example line:
 {"event":"tool_call","tool":"Read","kind":"read","file":"main.go","elapsed_s":12}
 ```
 
+### Best of several runs: `--n` and a list of profiles
+
+```bash
+delegate run --task plan.md --repo . --n 3 --verify "go test ./..."
+delegate run --task plan.md --repo . --profile codex,gemini,claude-haiku --verify "go test ./..."
+```
+
+Both run the same plan several times, each in its own worktree from the same commit, and print
+one group line with the best run first. Up to 8 runs, three at a time. Every run costs its full
+tokens. `--verify` is required, because delegate ranks by facts and never judges the code:
+
+1. finished (`ok`) with a change; then runs that ask a question, changed nothing, failed or
+   timed out, and last those that could not start
+2. fewest failed `--verify` commands
+3. fewest `out_of_scope` files
+4. fewest changed lines
+
+`status` is `ok` only if the first run finished with a change and passed every check. Review
+`runs[0]`. The others come without `summary` and `tail`; `delegate status <run_id>` prints all
+of one. The group is called `best-of-<number of runs>`, so `delegate status best-of-3` prints the
+newest one. Profiles that don't exist or aren't installed stop everything before the first
+worker starts.
+
+A small diff can still be the wrong one: passing the checks is not a review. Checks also run
+at the same time, so they must not share a fixed port or a database.
+
 ### Accepting the work
 
 The changes sit uncommitted in `workdir`. To bring them into your branch:
@@ -259,7 +285,7 @@ git worktree remove <workdir> && git branch -d <branch>
 
 | Command | What it does |
 |---|---|
-| `delegate run` | run one task with one profile (above) |
+| `delegate run` | run one task with one profile, or several times and ranked with `--n` or a list of profiles (above) |
 | `delegate resume <run-id> --answer "..." [--verify cmd]... [--timeout d] [--events]` | answer a `needs_input` run: continues in the same worktree and branch, in the same agent session when the ACP agent can resume it (else a new session gets the full plan, question and answer). Prints one result line with `resumed_from`; `stats` counts the chain once. Example: `delegate resume 20261202-114802-69e0 --answer "use blue"` |
 | `delegate ask (--question FILE \| --message TEXT) [--facts] [--include-dirty] [--profile p] [--repo dir] [--timeout d] [--events]`, `delegate ask --continue <run-id> (--question FILE \| --message TEXT)` | ask another model to challenge a plan or idea, or with `--facts` to answer a question about the code, read-only (see "Second opinion" below) |
 | `delegate fan <manifest.yaml> [--parallel N] [--events]` | one feature across several repos: one run per slice, in parallel, one group result line (see "Several repos" below) |
