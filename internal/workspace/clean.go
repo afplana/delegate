@@ -74,7 +74,7 @@ func (s *Stale) locate(ctx context.Context, store Store) error {
 		return err
 	}
 	s.Repo, s.Branch, s.common = filepath.Dir(common), branch, common
-	s.ws = Workspace{Dir: s.Dir, Branch: branch, GitDir: repo.gitDir, Snapshot: repo.snapshot}
+	s.ws = Workspace{Dir: s.Dir, Branch: branch, GitDir: repo.gitDir, Snapshot: repo.snapshot, checkout: repo.checkout}
 	return nil
 }
 
@@ -93,7 +93,12 @@ func RemoveStale(ctx context.Context, s Stale) error {
 	if err := s.ws.dropSnapshot(ctx); err != nil {
 		return fmt.Errorf("kept worktree: %w", err)
 	}
-	if _, err := git(ctx, s.Repo, "--git-dir="+s.common, "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "worktree", "remove", s.Dir); err != nil {
+	flags, env, err := s.ws.filterSettings(ctx) // it runs status in the worktree
+	if err != nil {
+		return fmt.Errorf("kept worktree: %w", err)
+	}
+	flags = append(flags, "--git-dir="+s.common, "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull)
+	if _, err := gitOutput(ctx, s.Repo, env, nil, append(flags, "worktree", "remove", s.Dir)...); err != nil {
 		return fmt.Errorf("kept worktree: %w", err)
 	}
 	if _, err := git(ctx, s.Repo, "--git-dir="+s.common, "branch", "-d", s.Branch); err != nil {

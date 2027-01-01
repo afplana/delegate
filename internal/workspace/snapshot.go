@@ -38,7 +38,7 @@ func (r Repo) writeSnapshot(ctx context.Context) (string, error) {
 	}
 	run := func(stdin string, args ...string) (string, error) {
 		args = append([]string{"-c", "core.splitIndex=false"}, args...)
-		w := Workspace{Dir: r.Top, GitDir: r.gitDir}
+		w := Workspace{Dir: r.Top, GitDir: r.gitDir, checkout: r.checkout}
 		return w.gitEnv(ctx, []string{"GIT_INDEX_FILE=" + copied}, strings.NewReader(stdin), args...)
 	}
 
