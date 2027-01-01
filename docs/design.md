@@ -106,7 +106,8 @@ the source of codex-cli 0.180.0 (`exec_events.rs`, `protocol.rs`):
 - The reply is the last `agent_message` item. Codex prints the same message without `--json`.
 - `turn.completed` has the tokens of the run. `input_tokens` includes `cached_input_tokens`, so
   delegate subtracts them: its `input_tokens` are the ones that were not cached, as for Claude.
-- `turn.failed` has the reason and no tokens. An `error` event alone can be a retry.
+- `turn.failed` has the reason, which goes in `error`, and no tokens. An `error` event can be a
+  retry, so it only counts when no completed turn follows.
 
 Gemini runs through the Antigravity CLI with `output: agy-json` (issue #51, `runner.runAgy`).
 Facts from agy 1.6.4, checked in real runs on 2027-01-01:

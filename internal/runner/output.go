@@ -17,13 +17,23 @@ type Usage struct {
 	CostUSD *float64
 }
 
-// ParseFunc reads a worker's stdout and returns its final reply text and
-// usage. It returns an error when stdout is not in the expected shape, e.g. a
-// worker that crashed before printing JSON; callers then use stdout as is.
-type ParseFunc func(stdout string) (reply string, usage *Usage, err error)
+// Reply is what a worker's stdout says about its run.
+type Reply struct {
+	// Text is the worker's final message.
+	Text string
+	// Usage is nil when stdout has no token counts.
+	Usage *Usage
+	// Failure is the CLI's own reason for not finishing. Empty otherwise.
+	Failure string
+}
+
+// ParseFunc reads a worker's stdout. It returns an error when stdout is not in
+// the expected shape, e.g. a worker that crashed before printing JSON; callers
+// then use stdout as is.
+type ParseFunc func(stdout string) (Reply, error)
 
 // ParseClaudeJSON reads `claude -p --output-format json` output.
-func ParseClaudeJSON(stdout string) (string, *Usage, error) {
+func ParseClaudeJSON(stdout string) (Reply, error) {
 	var out struct {
 		Result       string   `json:"result"`
 		TotalCostUSD *float64 `json:"total_cost_usd"`
@@ -35,25 +45,25 @@ func ParseClaudeJSON(stdout string) (string, *Usage, error) {
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
-		return "", nil, fmt.Errorf("parse claude json: %w", err)
+		return Reply{}, fmt.Errorf("parse claude json: %w", err)
 	}
-	return out.Result, &Usage{
+	return Reply{Text: out.Result, Usage: &Usage{
 		InputTokens:      out.Usage.InputTokens,
 		OutputTokens:     out.Usage.OutputTokens,
 		CacheReadTokens:  out.Usage.CacheReadInputTokens,
 		CacheWriteTokens: out.Usage.CacheCreationInputTokens,
 		CostUSD:          out.TotalCostUSD,
-	}, nil
+	}}, nil
 }
 
 // ParseCodexJSON reads `codex exec --json` output: one event per line. The
-// reply is the last agent message, followed by the error when the turn failed.
-// Codex reports no cost, and no usage for a turn that did not complete.
-func ParseCodexJSON(stdout string) (string, *Usage, error) {
+// reply is the last agent message. Codex reports no cost, and no usage for a
+// turn that did not complete.
+func ParseCodexJSON(stdout string) (Reply, error) {
 	var (
-		message, failure string
-		usage            *Usage
-		isCodex          bool
+		reply     Reply
+		lastError string
+		isCodex   bool
 	)
 	for line := range strings.Lines(stdout) {
 		var event struct {
@@ -62,7 +72,8 @@ func ParseCodexJSON(stdout string) (string, *Usage, error) {
 				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"item"`
-			Error struct {
+			Message string `json:"message"`
+			Error   struct {
 				Message string `json:"message"`
 			} `json:"error"`
 			Usage struct {
@@ -79,31 +90,37 @@ func ParseCodexJSON(stdout string) (string, *Usage, error) {
 			isCodex = true
 		case "item.completed":
 			if event.Item.Type == "agent_message" {
-				message = event.Item.Text
+				reply.Text = event.Item.Text
 			}
 		case "turn.failed":
-			failure = event.Error.Message
+			reply.Failure = event.Error.Message
+		case "error":
+			lastError = event.Message // may be a retry: see below
 		case "turn.completed":
-			usage = &Usage{
-				// input_tokens includes the cached ones; Usage keeps them apart.
-				InputTokens:     max(0, event.Usage.InputTokens-event.Usage.CachedInputTokens),
-				OutputTokens:    event.Usage.OutputTokens,
-				CacheReadTokens: event.Usage.CachedInputTokens,
+			if reply.Usage == nil {
+				reply.Usage = &Usage{}
 			}
+			// input_tokens includes the cached ones; Usage keeps them apart.
+			// It also includes those written to the cache, so they are not
+			// reported again as CacheWriteTokens.
+			reply.Usage.InputTokens += max(0, event.Usage.InputTokens-event.Usage.CachedInputTokens)
+			reply.Usage.OutputTokens += event.Usage.OutputTokens
+			reply.Usage.CacheReadTokens += event.Usage.CachedInputTokens
+			lastError = ""
 		}
 	}
 	if !isCodex {
-		return "", nil, errors.New("parse codex json: no thread.started event")
+		return Reply{}, errors.New("parse codex json: no thread.started event")
 	}
-	if message != "" && failure != "" {
-		message += "\n\n"
+	if reply.Failure == "" {
+		reply.Failure = lastError // no completed turn came after it
 	}
-	return message + failure, usage, nil
+	return reply, nil
 }
 
 // ParseCursorJSON reads `cursor-agent -p --output-format json` output.
 // Cursor reports tokens but no cost.
-func ParseCursorJSON(stdout string) (string, *Usage, error) {
+func ParseCursorJSON(stdout string) (Reply, error) {
 	var out struct {
 		Result string `json:"result"`
 		Usage  struct {
@@ -114,12 +131,12 @@ func ParseCursorJSON(stdout string) (string, *Usage, error) {
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
-		return "", nil, fmt.Errorf("parse cursor json: %w", err)
+		return Reply{}, fmt.Errorf("parse cursor json: %w", err)
 	}
-	return out.Result, &Usage{
+	return Reply{Text: out.Result, Usage: &Usage{
 		InputTokens:      out.Usage.InputTokens,
 		OutputTokens:     out.Usage.OutputTokens,
 		CacheReadTokens:  out.Usage.CacheReadTokens,
 		CacheWriteTokens: out.Usage.CacheWriteTokens,
-	}, nil
+	}}, nil
 }

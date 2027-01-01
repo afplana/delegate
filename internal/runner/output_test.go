@@ -21,32 +21,32 @@ const claudeJSON = `{"type":"result","subtype":"success","is_error":false,"durat
 	`"usage":{"input_tokens":120,"output_tokens":45,"cache_read_input_tokens":9000,"cache_creation_input_tokens":300}}`
 
 func TestParseCursorJSON(t *testing.T) {
-	reply, usage, err := runner.ParseCursorJSON(cursorJSON)
+	reply, err := runner.ParseCursorJSON(cursorJSON)
 
 	require.NoError(t, err)
-	assert.Equal(t, "ok", reply)
-	assert.Equal(t, &runner.Usage{InputTokens: 17070, OutputTokens: 33, CacheReadTokens: 64}, usage)
-	assert.Nil(t, usage.CostUSD, "cursor reports no cost")
+	assert.Equal(t, "ok", reply.Text)
+	assert.Equal(t, &runner.Usage{InputTokens: 17070, OutputTokens: 33, CacheReadTokens: 64}, reply.Usage)
+	assert.Nil(t, reply.Usage.CostUSD, "cursor reports no cost")
 }
 
 func TestParseClaudeJSON(t *testing.T) {
-	reply, usage, err := runner.ParseClaudeJSON(claudeJSON)
+	reply, err := runner.ParseClaudeJSON(claudeJSON)
 
 	require.NoError(t, err)
-	assert.Equal(t, "done\n<delegate-summary>\nok\n</delegate-summary>", reply)
-	require.NotNil(t, usage.CostUSD)
-	assert.InDelta(t, 0.0123, *usage.CostUSD, 1e-9)
-	assert.Equal(t, int64(120), usage.InputTokens)
-	assert.Equal(t, int64(45), usage.OutputTokens)
-	assert.Equal(t, int64(9000), usage.CacheReadTokens)
-	assert.Equal(t, int64(300), usage.CacheWriteTokens)
+	assert.Equal(t, "done\n<delegate-summary>\nok\n</delegate-summary>", reply.Text)
+	require.NotNil(t, reply.Usage.CostUSD)
+	assert.InDelta(t, 0.0123, *reply.Usage.CostUSD, 1e-9)
+	assert.Equal(t, int64(120), reply.Usage.InputTokens)
+	assert.Equal(t, int64(45), reply.Usage.OutputTokens)
+	assert.Equal(t, int64(9000), reply.Usage.CacheReadTokens)
+	assert.Equal(t, int64(300), reply.Usage.CacheWriteTokens)
 }
 
 func TestParsers_RejectNonJSON(t *testing.T) {
 	// A worker that dies early prints plain text; the caller falls back to it.
 	for name, parse := range map[string]runner.ParseFunc{"claude": runner.ParseClaudeJSON, "cursor": runner.ParseCursorJSON, "codex": runner.ParseCodexJSON} {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := parse("Failed to authenticate: OAuth session expired\n")
+			_, err := parse("Failed to authenticate: OAuth session expired\n")
 
 			assert.Error(t, err)
 		})
@@ -73,36 +73,59 @@ const codexJSON = `{"type":"thread.started","thread_id":"01a2"}
 `
 
 func TestParseCodexJSON(t *testing.T) {
-	reply, usage, err := runner.ParseCodexJSON(codexJSON)
+	reply, err := runner.ParseCodexJSON(codexJSON)
 
 	require.NoError(t, err)
-	assert.Equal(t, "done\n<delegate-summary>\nok\n</delegate-summary>", reply, "the last message, not the first")
+	assert.Equal(t, "done\n<delegate-summary>\nok\n</delegate-summary>", reply.Text, "the last message, not the first")
 	// Codex counts cached tokens in input_tokens; delegate keeps them apart.
-	assert.Equal(t, &runner.Usage{InputTokens: 13417, OutputTokens: 703, CacheReadTokens: 39573}, usage)
+	assert.Equal(t, &runner.Usage{InputTokens: 13417, OutputTokens: 703, CacheReadTokens: 39573}, reply.Usage)
 }
 
 func TestParseCodexJSON_FailedTurnSaysWhy(t *testing.T) {
-	reply, usage, err := runner.ParseCodexJSON(codexLimit)
+	reply, err := runner.ParseCodexJSON(codexLimit)
 
 	require.NoError(t, err)
-	assert.Equal(t, "You've hit your usage limit.", reply)
-	assert.Nil(t, usage, "Codex reports no tokens for a failed turn")
+	assert.Empty(t, reply.Text)
+	assert.Equal(t, "You've hit your usage limit.", reply.Failure)
+	assert.Nil(t, reply.Usage, "Codex reports no tokens for a failed turn")
 }
 
 func TestParseCodexJSON_FailedTurnKeepsTheLastMessage(t *testing.T) {
 	out := strings.ReplaceAll(codexJSON, `{"type":"turn.completed"`, `{"type":"turn.failed","error":{"message":"limit"}}`+"\n"+`{"type":"other"`)
 
-	reply, _, err := runner.ParseCodexJSON(out)
+	reply, err := runner.ParseCodexJSON(out)
 
 	require.NoError(t, err)
-	assert.Equal(t, "done\n<delegate-summary>\nok\n</delegate-summary>\n\nlimit", reply)
+	assert.Equal(t, "done\n<delegate-summary>\nok\n</delegate-summary>", reply.Text)
+	assert.Equal(t, "limit", reply.Failure)
 }
 
-// A worker killed at its timeout leaves half a line and no usage.
+// A worker killed at its timeout leaves half a line and no reply.Usage.
 func TestParseCodexJSON_CutOff(t *testing.T) {
-	reply, usage, err := runner.ParseCodexJSON(codexJSON[:strings.Index(codexJSON, `,"cached_input`)])
+	reply, err := runner.ParseCodexJSON(codexJSON[:strings.Index(codexJSON, `,"cached_input`)])
 
 	require.NoError(t, err)
-	assert.Contains(t, reply, "done")
-	assert.Nil(t, usage)
+	assert.Contains(t, reply.Text, "done")
+	assert.Nil(t, reply.Usage)
+}
+
+// An error alone can be a retry. It is the reason only when nothing came after.
+func TestParseCodexJSON_StreamThatEndsInAnError(t *testing.T) {
+	out := codexLimit[:strings.Index(codexLimit, `{"type":"turn.failed"`)]
+
+	reply, err := runner.ParseCodexJSON(out)
+
+	require.NoError(t, err)
+	assert.Equal(t, "You've hit your usage limit.", reply.Failure)
+
+	reply, err = runner.ParseCodexJSON(codexJSON)
+	require.NoError(t, err)
+	assert.Empty(t, reply.Failure, "it reconnected")
+}
+
+func TestParseCodexJSON_AddsUpTurns(t *testing.T) {
+	reply, err := runner.ParseCodexJSON(codexJSON + codexJSON)
+
+	require.NoError(t, err)
+	assert.Equal(t, &runner.Usage{InputTokens: 26834, OutputTokens: 1406, CacheReadTokens: 79146}, reply.Usage)
 }

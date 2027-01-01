@@ -517,7 +517,7 @@ keeps your own Codex settings and MCP servers out, so Codex uses its default mod
 
 `output: codex-json` needs `--json` in `args`. It fills `usage`, without a cost, because Codex
 reports none. Codex also reports no tokens for a run that failed or was stopped, for example at
-your usage limit, so `delegate stats` leaves those out. Profiles with `output: text` from an
+your usage limit, so the token numbers in `delegate stats` leave those runs out. Profiles with `output: text` from an
 earlier version still work, without `usage`.
 
 ### Gemini
