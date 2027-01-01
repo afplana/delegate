@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -91,14 +92,26 @@ func Prepare(ctx context.Context, opts Options) (Workspace, error) {
 	}
 	branch := "delegate/" + opts.RunID
 	dir := filepath.Join(opts.WorktreeRoot, opts.RunID)
-	if _, err := repo.git(ctx, "worktree", "add", "-b", branch, dir, base); err != nil {
+	add := []string{"worktree", "add", "-b", branch, dir, base}
+	if repo.gitDir != "" {
+		// base may be a worker's commit, so its files are checked out below, with the
+		// filters overridden. Only then is it known which ones the new worktree has.
+		add = slices.Insert(add, 2, "--no-checkout")
+	}
+	if _, err := repo.git(ctx, add...); err != nil {
 		return Workspace{}, err
 	}
 	gitDir, err := repo.worktreeGitDir(ctx, dir)
 	if err != nil {
 		return Workspace{}, err
 	}
-	return Workspace{Dir: dir, Branch: branch, Base: base, Dirty: dirty, Snapshot: tree, GitDir: gitDir, checkout: repo.filterDir()}, nil
+	w := Workspace{Dir: dir, Branch: branch, Base: base, Dirty: dirty, Snapshot: tree, GitDir: gitDir, checkout: repo.filterDir()}
+	if repo.gitDir != "" {
+		if _, err := w.git(ctx, nil, "reset", "--hard", "--no-recurse-submodules", "--quiet"); err != nil {
+			return Workspace{}, err
+		}
+	}
+	return w, nil
 }
 
 // ignoreNested keeps git from running status inside nested repos, whose

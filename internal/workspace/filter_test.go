@@ -191,6 +191,32 @@ func TestFilter_CheckingOutAWorkersCommitRunsTheUsersScript(t *testing.T) {
 	assert.NoFileExists(t, marker)
 }
 
+// Config can depend on the branch, so the new worktree can have a filter that
+// the one it starts from doesn't.
+func TestFilter_CoversAFilterThatOnlyTheNewWorktreeHas(t *testing.T) {
+	repo, root := filterRepo(t), t.TempDir()
+	write(t, root, "config", "[filter \"a=b.c\"]\n\tsmudge = ./smudge.sh\n")
+	gittest.Run(t, repo, "config", "unset", "filter.a=b.c.smudge")
+	gittest.Run(t, repo, "config", "set", "includeIf.onbranch:delegate/next.path", filepath.Join(root, "config"))
+	worktrees := filepath.Join(root, "worktrees")
+	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: oldRun, WorktreeRoot: worktrees})
+	require.NoError(t, err)
+	marker := hijack(t, ws.Dir)
+	gittest.Run(t, ws.Dir, "add", ".")
+	gittest.Run(t, ws.Dir, "commit", "-m", "worker")
+	_ = os.Remove(marker) // the worker's own git may have run it
+	opened, err := storeOf(worktrees, repo, ws).Open(t.Context(), ws.Dir)
+	require.NoError(t, err)
+
+	next, err := workspace.Prepare(t.Context(), workspace.Options{Repo: opened, RunID: "next", WorktreeRoot: worktrees})
+
+	require.NoError(t, err)
+	assert.NoFileExists(t, marker)
+	text, err := os.ReadFile(filepath.Join(next.Dir, "text.up"))
+	require.NoError(t, err)
+	assert.Equal(t, "two\n", string(text), "the user's filter still applies")
+}
+
 // A run on a run's worktree: the worktree in between is a worker's too, and
 // still is when it has been removed.
 func TestFilter_AChainOfRunsGoesBackToTheUsersCheckout(t *testing.T) {
@@ -272,7 +298,11 @@ func TestFilter_CoversSettingsFromTheEnvironment(t *testing.T) {
 
 // The filter most people have. CI has git-lfs; a laptop may not.
 func TestFilter_GitLFS(t *testing.T) {
-	if _, err := exec.LookPath("git-lfs"); err != nil {
+	_, err := exec.LookPath("git-lfs")
+	if os.Getenv("CI") != "" {
+		require.NoError(t, err, "CI must not skip this")
+	}
+	if err != nil {
 		t.Skip("git-lfs is not installed")
 	}
 	repo, root := gittest.InitRepo(t), t.TempDir()
