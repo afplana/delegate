@@ -90,8 +90,17 @@ profiles:
 caps argv plus env at 1 MiB. A 2 MiB plan ran through delegate this way. It also keeps the
 prompt out of `ps`. Arg profiles get an empty stdin, so a worker that reads it never blocks.
 
-Codex and Gemini have no built-in profile: they cannot be run on the work laptop, and a
-built-in needs flags that were really run. Add them in the user file once verified.
+Codex and Gemini have no built-in profile. The README has Codex profiles to copy (issue #52),
+run for real with codex-cli 0.180.0 on 2027-01-01:
+
+- `codex` (`--sandbox workspace-write`): fixed a bug and passed `--verify`. In the sandbox a
+  write to the home folder failed with "Operation not permitted", and `curl` could not resolve
+  the host.
+- `codex-ask` (`--sandbox read-only`): answered a `--facts` question. With the same flags, run
+  directly, `touch` in the current folder failed with "Operation not permitted".
+
+Gemini, through the Antigravity CLI, waits for issue #51: that CLI can report success without
+an answer.
 
 ### `transport` and `acp_meta` (card 29)
 

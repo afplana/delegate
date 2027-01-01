@@ -38,7 +38,8 @@ Every card ends the same way: `make check` green, then a commit.
 | YAML config merged over the built-ins | ✅ card 11 |
 | Large prompts via stdin | ✅ card 12 |
 | Clean up old worktrees and runs | ✅ card 13 |
-| Codex and Gemini profiles, verified | ⏸ [#52](https://github.com/afplana/delegate/issues/52) (card 14, parked 2026-11-11) |
+| Codex profiles, verified and documented | ✅ [#52](https://github.com/afplana/delegate/issues/52) (card 14) (Done 2027-01-01) |
+| Gemini (Antigravity) profiles, and no `ok` without an answer | ⬜ [#51](https://github.com/afplana/delegate/issues/51) |
 | Dirty-repo warning in the result | ✅ card 15 |
 | Public release | ✅ card 16 |
 | Recursion guard: a worker cannot start its own delegate run | ✅ card 17 |
@@ -188,9 +189,10 @@ destructive, so it shows what it would remove and needs `--yes` to act.
 - Idioms: `os.ReadDir`, `fs.FileInfo.ModTime`, `git worktree remove`, `git branch -D`.
 - State on 2026-10-23: 3 leftover worktrees, 21 MB.
 
-### 14 ⏸ Codex and Gemini profiles (personal laptop only)
+### 14 ✅ Codex profiles
 
-Moved to [#52](https://github.com/afplana/delegate/issues/52).
+Moved to [#52](https://github.com/afplana/delegate/issues/52). Gemini is in
+[#51](https://github.com/afplana/delegate/issues/51).
 
 ### 15 ✅ Dirty-repo warning (about 20 minutes)
 
