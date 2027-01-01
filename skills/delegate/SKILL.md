@@ -154,6 +154,10 @@ Read the code yourself when the files are small, and for debugging,
 architecture or safety-critical code. Always read the real lines before you
 edit them or build on a claim that matters.
 
+If a `Read` is denied with a `delegate ask --facts` command, the user has turned on
+delegate's large-read hook. Run that command with your question in it, or call `Read` with
+`offset` and `limit` when you need the text itself. Don't get around it with `cat`.
+
 ## Several repos
 
 When one feature spans repos, write the shared contract first (the API, event

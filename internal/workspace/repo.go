@@ -206,3 +206,23 @@ func sameDir(a, b string) bool {
 	infoB, errB := os.Stat(b)
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
+
+// IsCommitted reports whether the file rel has the same content on disk as in
+// HEAD. It compares object ids, so it runs no filter, and git fetches nothing:
+// the repo may be one whose config must not run programs. A file that a filter
+// or a line-ending setting changes on checkout therefore counts as different.
+func (r Repo) IsCommitted(ctx context.Context, rel string) bool {
+	id := func(args ...string) (string, error) {
+		env := []string{"GIT_NO_LAZY_FETCH=1"}
+		if r.gitDir == "" {
+			return gitOutput(ctx, r.Top, env, nil, args...)
+		}
+		return Workspace{Dir: r.Top, GitDir: r.gitDir, checkout: r.checkout}.gitEnv(ctx, env, nil, args...)
+	}
+	committed, err := id("rev-parse", "--verify", "--quiet", "HEAD:"+filepath.ToSlash(rel))
+	if err != nil {
+		return false
+	}
+	onDisk, err := id("hash-object", "--no-filters", "--", rel)
+	return err == nil && onDisk == committed
+}

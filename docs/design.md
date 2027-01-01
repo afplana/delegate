@@ -40,6 +40,7 @@ delegate mcp --root <dir> [--root <dir>]...                                     
 delegate version                                                                          # v1
 delegate profiles                                                                         # v1: list profiles and whether their binary is on PATH
 delegate doctor                                                                           # check git, state dir, default profile's binary, each ACP profile's login (no prompt sent); WARN on an unchecked login or a stale skill
+delegate hook read [--profile p] [--max-lines N]   # #62: Claude Code PreToolUse hook, opt-in
 delegate skill install [--force]                                                          # copy the embedded skill into ~/.claude/skills (copy, never symlink)
 ```
 
@@ -409,6 +410,23 @@ another model and returns its answer in the one-line result: `"kind": "ask"`,
   Tried on this repo with `claude-haiku` on 2026-12-29, one run each: the `lock.go` question
   took 649 characters instead of 2579, and listing the flags of three files 1443 instead of
   2494. Both facts answers were correct and gave no advice.
+- **Large-read hook.** `delegate hook read` (issue #62) is a Claude Code `PreToolUse` hook: a
+  skill can only suggest `--facts`, a hook can refuse the full read. Decisions:
+  - *Only files the reader sees as they are.* The blob in `HEAD` must equal the file on disk,
+    compared by object id with `--no-filters` and without fetching: a hook runs on every read,
+    in any repo, so nothing from that repo's config may run. Anything else is allowed, so an
+    untracked secret is never suggested for another model, and a file being edited is not
+    answered from its old version.
+  - *Never in the way.* Every mistake exits 1, because Claude Code blocks on 2. A missing CLI,
+    `DELEGATE_RUN_ID` or an unreadable file allows the read.
+  - *Limit 350.* `acp.go` cost about 14 tokens a line and an `ask` answer about 1,600 tokens
+    (benchmark in #59), so tokens break even near 120 lines. An ask also takes 10 to 45
+    seconds; at 350 lines it saves about two thirds.
+  - *A snippet, not an installer.* The entry goes in the user's own settings file, which
+    delegate does not edit.
+  - *Editing works.* Checked with Claude Code 2.1.358 on 2027-01-01: after the denial, a `Read`
+    with `offset` and `limit` was enough for `Edit`. In a real run on this repo Claude
+    ran the suggested command for a question, and read 40 lines for an edit.
 - **Uncommitted changes are not seen.** The worktree is made from `HEAD`. On a dirty repo
   delegate warns on stderr and sets `dirty` (issue #60), because unlike a run there is no
   diff afterwards that would show the mismatch. A follow-up reuses the worktree, so it
