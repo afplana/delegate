@@ -39,7 +39,7 @@ Every card ends the same way: `make check` green, then a commit.
 | Large prompts via stdin | ✅ card 12 |
 | Clean up old worktrees and runs | ✅ card 13 |
 | Codex profiles, verified and documented | ✅ [#52](https://github.com/afplana/delegate/issues/52) (card 14) (Done 2027-01-01) |
-| Gemini (Antigravity) profiles, and no `ok` without an answer | ⬜ [#51](https://github.com/afplana/delegate/issues/51) |
+| Gemini (Antigravity) profiles, and no `ok` without an answer | ✅ [#51](https://github.com/afplana/delegate/issues/51) (Done 2027-01-01) |
 | Dirty-repo warning in the result | ✅ card 15 |
 | Public release | ✅ card 16 |
 | Recursion guard: a worker cannot start its own delegate run | ✅ card 17 |

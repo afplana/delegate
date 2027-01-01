@@ -174,7 +174,7 @@ profiles:
     command: my-agent
     args: ["--headless"]
     prompt_via: stdin     # arg (default: replaces {prompt} in args) | stdin
-    output: text          # text | claude-json | cursor-json
+    output: text          # text | claude-json | cursor-json | agy-json
 ```
 
 Both CLIs run with `--output-format json`: delegate takes the worker's reply
@@ -488,6 +488,40 @@ all. That sandbox covers commands only: Codex can still search the web with its 
 it saves its sessions in `~/.codex` unless you add `"--ephemeral"`. `--ignore-user-config`
 keeps your own Codex settings and MCP servers out, so Codex uses its default model; add
 `"-m", "<model>"` to choose one. The result has no `usage`, because the output is plain text.
+
+### Gemini
+
+Gemini works through the [Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli), `agy`. Log in
+with `agy login` and add these profiles:
+
+```yaml
+# ~/.config/delegate/config.yaml
+profiles:
+  gemini:
+    command: agy
+    args: ["--no-server", "--disable-slash-commands", "--mode", "accept-edits", "--sandbox",
+           "--settings", '{"toolPermission":"proceed-in-sandbox","enableTerminalSandbox":true,"permissions":{"deny":["mcp(*)","unsandboxed(*)"]}}',
+           "--output-format", "json", "--print", "{prompt}"]
+    output: agy-json
+    timeout: 30m
+
+  gemini-ask:
+    command: agy
+    args: ["--no-server", "--disable-slash-commands", "--sandbox",
+           "--settings", '{"agentMode":"","toolPermission":"proceed-in-sandbox","enableTerminalSandbox":true,"permissions":{"deny":["write_file(*)","mcp(*)","unsandboxed(*)"]}}',
+           "--output-format", "json", "--print", "{prompt}"]
+    output: agy-json
+    timeout: 15m
+```
+
+`gemini` is for `delegate run`: it edits files in the worktree, and the commands it runs are
+sandboxed, without network. `gemini-ask` is for `delegate ask`: it can't write files. Add
+`"--model", "<name>"` to choose a model (`agy models` lists them).
+
+`agy` can't ask for permission here. When it needs one, for example to read a file outside the
+worktree, it stops and still reports success. With `output: agy-json` delegate notices that,
+lists the action in `denied` and lets the agent finish without it, up to 5 times. It never
+grants a permission. Without a complete answer after that, the run is `failed`.
 
 ## Limitations
 

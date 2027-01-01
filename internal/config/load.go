@@ -37,11 +37,16 @@ func Defaults() Config {
 	return Config{Default: DefaultProfile, Profiles: Builtin(), Permissions: acp.Policy{Allow: allow}}
 }
 
+// outputAgy is the `output` of the Antigravity CLI. It is more than a parser:
+// see runner.Profile.Agy.
+const outputAgy = "agy-json"
+
 // outputs maps a profile's `output` key to the parser for that CLI's stdout.
 var outputs = map[string]runner.ParseFunc{
 	"text":        nil,
 	"claude-json": runner.ParseClaudeJSON,
 	"cursor-json": runner.ParseCursorJSON,
+	outputAgy:     nil,
 }
 
 // promptVias maps a profile's `prompt_via` key to runner.Profile.PromptVia.
@@ -222,13 +227,15 @@ func mergeProfile(profiles map[string]runner.Profile, name string, fp fileProfil
 	if fp.Output != nil {
 		parse, ok := outputs[*fp.Output]
 		if !ok {
-			return runner.Profile{}, fmt.Errorf(".output: unknown %q (want text, claude-json, cursor-json)", *fp.Output)
+			return runner.Profile{}, fmt.Errorf(".output: unknown %q (want text, claude-json, cursor-json, agy-json)", *fp.Output)
 		}
 		profile.Parse = parse
+		profile.Agy = *fp.Output == outputAgy
 	}
 	if profile.Transport == runner.TransportACP {
 		// Exec-only fields inherited from a built-in profile mean nothing here.
 		profile.Parse = nil
+		profile.Agy = false
 		profile.PromptVia = runner.PromptArg
 	}
 	return profile, nil

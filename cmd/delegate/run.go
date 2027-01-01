@@ -52,7 +52,7 @@ type result struct {
 	Question       string         `json:"question,omitempty"`        // what the worker needs answered
 	StopReason     string         `json:"stop_reason,omitempty"`     // ACP stop reason; absent for exec profiles
 	Usage          *usage         `json:"usage,omitempty"`           // absent when the CLI's output could not be parsed
-	Denied         []acp.Denial   `json:"denied,omitempty"`          // ACP permission requests the policy refused
+	Denied         []acp.Denial   `json:"denied,omitempty"`          // permission requests that were refused (ACP, agy)
 	Verify         []verifyResult `json:"verify,omitempty"`
 	VerifySkipped  []string       `json:"verify_skipped,omitempty"` // the original run's checks that an MCP resume did not run
 	LogDir         string         `json:"log_dir,omitempty"`
@@ -518,7 +518,9 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 			res.Status, res.Error = "error", canceledWorker
 		}
 		// A CLI that crashed or is not logged in prints why. That is no opinion.
-		if res.Status == "failed" && out.ExitCode != 0 {
+		if res.Status == "failed" && out.Incomplete != "" {
+			res.Error = out.Incomplete
+		} else if res.Status == "failed" && out.ExitCode != 0 {
 			res.Error, res.Answer = res.Answer, ""
 			if res.Error == "" {
 				res.Error = fmt.Sprintf("the agent exited with code %d and no message: check stderr.log and stdout.log in log_dir", out.ExitCode)
@@ -539,6 +541,8 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	switch {
 	case canceled:
 		res.Status, res.Error = "error", canceledWorker
+	case res.Status == "failed":
+		res.Error = out.Incomplete
 	case res.Status == "ok" && checksCutShort(ctx, checks):
 		// The checks did not all run, so the result must not look verified. Any
 		// other status already tells the planner what to handle first.
@@ -581,6 +585,8 @@ func status(out runner.Result, asked bool) string {
 	case out.TimedOut:
 		return "timeout"
 	case out.ExitCode != 0:
+		return "failed"
+	case out.Incomplete != "":
 		return "failed"
 	case out.StopReason != "" && out.StopReason != "end_turn":
 		return "failed"
@@ -655,6 +661,9 @@ func stateDir() (string, error) {
 // when there is a transcript.
 func writeRunLogs(dir string, out runner.Result) error {
 	files := map[string]string{"stdout.log": out.Output, "stderr.log": out.Stderr}
+	if out.Log != "" {
+		files["stdout.log"] = out.Log
+	}
 	if out.Transcript != "" {
 		files["acp.jsonl"] = out.Transcript
 	}
