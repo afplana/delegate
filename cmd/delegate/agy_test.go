@@ -129,6 +129,8 @@ func TestAgy_NoCompleteAnswerIsFailed(t *testing.T) {
 		"error status":      {echo(agyError) + "; exit 1", "quota exhausted"},
 		"error but exit 0":  {echo(agyError), "quota exhausted"},
 		"not JSON":          {"echo hello", "--output-format json"},
+		"says what it got":  {"echo not logged in", "not logged in"},
+		"error with text":   {echo(strings.Replace(agyError, `"response":""`, `"response":"partly"`, 1)), "quota exhausted"},
 		"other JSON":        {"echo '{}'", "--output-format json"},
 		"no conversation":   {echo(strings.Replace(agyDenied, "4b48", "", 1)), "read_file"},
 		"fails on continue": {`if [ "$turn" = 1 ]; then ` + echo(agyDenied) + `; else ` + echo(agyError) + `; fi`, "quota exhausted"},
@@ -139,6 +141,7 @@ func TestAgy_NoCompleteAnswerIsFailed(t *testing.T) {
 			asked := e.ask()
 			assert.Equal(t, "failed", asked.Status)
 			assert.Contains(t, asked.Error, tc.want)
+			assert.Empty(t, asked.Answer)
 
 			require.NoError(t, os.Remove(e.calls))
 			ran := e.task()
@@ -154,6 +157,31 @@ func TestAgy_CrashMessageIsTheError(t *testing.T) {
 	assert.Equal(t, "failed", res.Status)
 	assert.Equal(t, 1, res.ExitCode)
 	assert.Equal(t, "not logged in", res.Error)
+}
+
+// Text from before the crash is not the reason for it.
+func TestAgy_CrashOnContinueIsTheError(t *testing.T) {
+	partial := strings.Replace(agyDenied, `"response":""`, `"response":"partly done"`, 1)
+	for name, tc := range map[string]struct{ crash, want string }{
+		"with a message": {"echo 'not logged in'", "not logged in"},
+		"silent":         {"true", "exited with code 1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			res := newAgyEnv(t, `if [ "$turn" = 1 ]; then `+echo(partial)+`; else `+tc.crash+`; exit 1; fi`).ask()
+			assert.Equal(t, "failed", res.Status)
+			assert.Contains(t, res.Error, tc.want)
+			assert.NotContains(t, res.Error, "partly done")
+			assert.Empty(t, res.Answer)
+		})
+	}
+}
+
+// Tokens of the first turn were spent even if agy is gone for the second.
+func TestAgy_UsageIsKeptWhenAContinueCannotStart(t *testing.T) {
+	res := newAgyEnv(t, echo(agyDenied)+`; rm "$0"`).ask()
+	assert.Equal(t, "error", res.Status)
+	assert.Equal(t, &usage{InputTokens: 23004, OutputTokens: 242}, res.Usage)
+	assert.Len(t, res.Denied, 1)
 }
 
 // The profile's timeout covers all turns together.

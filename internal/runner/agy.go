@@ -65,11 +65,12 @@ func runAgy(ctx context.Context, profile Profile, task Task) (Result, error) {
 		}
 		turn, err := parseAgyTurn(res.Output)
 		if err != nil {
-			if res.ExitCode == 0 {
-				total.Incomplete = "agy printed no JSON result: the profile's args need --output-format json"
+			if res.TimedOut {
+				return total, nil // what earlier turns said is still the best reply
 			}
-			if total.Output == "" {
-				total.Output = res.Output // e.g. why it crashed
+			total.Output = res.Output // e.g. why it crashed
+			if res.ExitCode == 0 {
+				total.Incomplete = fmt.Sprintf("agy printed no JSON result (the profile's args need --output-format json): %.300s", strings.TrimSpace(res.Output))
 			}
 			return total, nil
 		}

@@ -437,7 +437,7 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	canceled := workerCanceled(ctx, out, err)
 	if err != nil && !canceled {
 		// Keep whatever the worker produced: a failed run is when the logs matter.
-		res.Denied = out.Denied
+		res.Denied, res.Usage = out.Denied, usageOf(out.Usage)
 		if changes, changesErr := ws.Changes(ctx); changesErr != nil {
 			fmt.Fprintf(stderr, "delegate: list changes: %v\n", changesErr)
 		} else if changes.Files != nil {
@@ -489,25 +489,13 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	res.Denied = out.Denied
 	reply := out.Output
 	if out.Usage != nil {
-		res.Usage = &usage{
-			InputTokens:      out.Usage.InputTokens,
-			OutputTokens:     out.Usage.OutputTokens,
-			CacheReadTokens:  out.Usage.CacheReadTokens,
-			CacheWriteTokens: out.Usage.CacheWriteTokens,
-			CostUSD:          out.Usage.CostUSD,
-		}
+		res.Usage = usageOf(out.Usage)
 	} else if profile.Parse != nil {
 		// A parse failure is not delegate's failure: a worker that crashed
 		// early prints plain text, which is still the best reply there is.
 		if text, u, err := profile.Parse(out.Output); err == nil {
 			reply = text
-			res.Usage = &usage{
-				InputTokens:      u.InputTokens,
-				OutputTokens:     u.OutputTokens,
-				CacheReadTokens:  u.CacheReadTokens,
-				CacheWriteTokens: u.CacheWriteTokens,
-				CostUSD:          u.CostUSD,
-			}
+			res.Usage = usageOf(u)
 		}
 	}
 	if ex.ask {
@@ -519,7 +507,7 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 		}
 		// A CLI that crashed or is not logged in prints why. That is no opinion.
 		if res.Status == "failed" && out.Incomplete != "" {
-			res.Error = out.Incomplete
+			res.Error, res.Answer = out.Incomplete, "" // part of an answer is in stdout.log
 		} else if res.Status == "failed" && out.ExitCode != 0 {
 			res.Error, res.Answer = res.Answer, ""
 			if res.Error == "" {
@@ -655,6 +643,20 @@ func stateDir() (string, error) {
 		return "", fmt.Errorf("find state dir: %w", err)
 	}
 	return filepath.Join(home, ".local", "state", "delegate"), nil
+}
+
+// usageOf is u in the shape of the result; nil stays nil.
+func usageOf(u *runner.Usage) *usage {
+	if u == nil {
+		return nil
+	}
+	return &usage{
+		InputTokens:      u.InputTokens,
+		OutputTokens:     u.OutputTokens,
+		CacheReadTokens:  u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
+		CostUSD:          u.CostUSD,
+	}
 }
 
 // writeRunLogs writes the worker's stdout.log and stderr.log, and acp.jsonl

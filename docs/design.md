@@ -304,8 +304,9 @@ changed file matches none of its entries (exact path, `dir/` or `dir/**`, or a
 `denied` appears for `agy-json` profiles (only `tool` and `reason` are known) and for ACP
 profiles, when the `permissions` policy refused a request:
 `tool` is the request's title (or its kind), `input` the command or the paths, `reason`
-why. Like `verify`, it never changes `status`: the planner reads it to see why a worker
-could not run something.
+why. By itself it doesn't change `status`: the planner reads it to see why a worker
+could not run something. Only an `agy` run that still has no complete answer after its
+continues is `failed`.
 
 `verify` appears only with `--verify`: one entry per command, run with `sh -c` in
 the workdir after the worker, in order, all of them even after a failure, with
