@@ -52,7 +52,7 @@ type result struct {
 	Question       string         `json:"question,omitempty"`        // what the worker needs answered
 	StopReason     string         `json:"stop_reason,omitempty"`     // ACP stop reason; absent for exec profiles
 	Usage          *usage         `json:"usage,omitempty"`           // absent when the CLI's output could not be parsed
-	Denied         []acp.Denial   `json:"denied,omitempty"`          // ACP permission requests the policy refused
+	Denied         []acp.Denial   `json:"denied,omitempty"`          // permission requests that were refused (ACP, agy)
 	Verify         []verifyResult `json:"verify,omitempty"`
 	VerifySkipped  []string       `json:"verify_skipped,omitempty"` // the original run's checks that an MCP resume did not run
 	LogDir         string         `json:"log_dir,omitempty"`
@@ -437,7 +437,7 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	canceled := workerCanceled(ctx, out, err)
 	if err != nil && !canceled {
 		// Keep whatever the worker produced: a failed run is when the logs matter.
-		res.Denied = out.Denied
+		res.Denied, res.Usage = out.Denied, usageOf(out.Usage)
 		if changes, changesErr := ws.Changes(ctx); changesErr != nil {
 			fmt.Fprintf(stderr, "delegate: list changes: %v\n", changesErr)
 		} else if changes.Files != nil {
@@ -489,25 +489,13 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	res.Denied = out.Denied
 	reply := out.Output
 	if out.Usage != nil {
-		res.Usage = &usage{
-			InputTokens:      out.Usage.InputTokens,
-			OutputTokens:     out.Usage.OutputTokens,
-			CacheReadTokens:  out.Usage.CacheReadTokens,
-			CacheWriteTokens: out.Usage.CacheWriteTokens,
-			CostUSD:          out.Usage.CostUSD,
-		}
+		res.Usage = usageOf(out.Usage)
 	} else if profile.Parse != nil {
 		// A parse failure is not delegate's failure: a worker that crashed
 		// early prints plain text, which is still the best reply there is.
 		if text, u, err := profile.Parse(out.Output); err == nil {
 			reply = text
-			res.Usage = &usage{
-				InputTokens:      u.InputTokens,
-				OutputTokens:     u.OutputTokens,
-				CacheReadTokens:  u.CacheReadTokens,
-				CacheWriteTokens: u.CacheWriteTokens,
-				CostUSD:          u.CostUSD,
-			}
+			res.Usage = usageOf(u)
 		}
 	}
 	if ex.ask {
@@ -518,7 +506,9 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 			res.Status, res.Error = "error", canceledWorker
 		}
 		// A CLI that crashed or is not logged in prints why. That is no opinion.
-		if res.Status == "failed" && out.ExitCode != 0 {
+		if res.Status == "failed" && out.Incomplete != "" {
+			res.Error, res.Answer = out.Incomplete, "" // part of an answer is in stdout.log
+		} else if res.Status == "failed" && out.ExitCode != 0 {
 			res.Error, res.Answer = res.Answer, ""
 			if res.Error == "" {
 				res.Error = fmt.Sprintf("the agent exited with code %d and no message: check stderr.log and stdout.log in log_dir", out.ExitCode)
@@ -539,6 +529,8 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	switch {
 	case canceled:
 		res.Status, res.Error = "error", canceledWorker
+	case res.Status == "failed":
+		res.Error = out.Incomplete
 	case res.Status == "ok" && checksCutShort(ctx, checks):
 		// The checks did not all run, so the result must not look verified. Any
 		// other status already tells the planner what to handle first.
@@ -581,6 +573,8 @@ func status(out runner.Result, asked bool) string {
 	case out.TimedOut:
 		return "timeout"
 	case out.ExitCode != 0:
+		return "failed"
+	case out.Incomplete != "":
 		return "failed"
 	case out.StopReason != "" && out.StopReason != "end_turn":
 		return "failed"
@@ -651,10 +645,27 @@ func stateDir() (string, error) {
 	return filepath.Join(home, ".local", "state", "delegate"), nil
 }
 
+// usageOf is u in the shape of the result; nil stays nil.
+func usageOf(u *runner.Usage) *usage {
+	if u == nil {
+		return nil
+	}
+	return &usage{
+		InputTokens:      u.InputTokens,
+		OutputTokens:     u.OutputTokens,
+		CacheReadTokens:  u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
+		CostUSD:          u.CostUSD,
+	}
+}
+
 // writeRunLogs writes the worker's stdout.log and stderr.log, and acp.jsonl
 // when there is a transcript.
 func writeRunLogs(dir string, out runner.Result) error {
 	files := map[string]string{"stdout.log": out.Output, "stderr.log": out.Stderr}
+	if out.Log != "" {
+		files["stdout.log"] = out.Log
+	}
 	if out.Transcript != "" {
 		files["acp.jsonl"] = out.Transcript
 	}

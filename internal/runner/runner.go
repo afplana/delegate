@@ -48,6 +48,9 @@ type Profile struct {
 	// Parse reads the reply and usage out of stdout. Nil means stdout is
 	// the plain-text reply and usage is unknown.
 	Parse ParseFunc
+	// Agy is set for the Antigravity CLI with JSON output, which can need
+	// several turns for one answer. Parse is not used then.
+	Agy bool
 	// Transport is TransportExec or TransportACP.
 	Transport string
 	// ACPMeta is sent as _meta in the ACP session/new request.
@@ -75,19 +78,24 @@ type Task struct {
 // Result is what happened when the task ran.
 type Result struct {
 	ExitCode int
-	// Output is the command's stdout.
+	// Output is the command's stdout, or the reply when Usage is set.
 	Output string
+	// Log is the raw stdout when Output is not.
+	Log string
 	// Stderr is the command's stderr, kept separate so it never pollutes Output.
 	Stderr string
 	// TimedOut is true when the command was stopped by Profile.Timeout.
 	TimedOut bool
 	// StopReason is the ACP stop reason; empty for exec profiles.
 	StopReason string
-	// Usage is set by transports that report it themselves (ACP).
+	// Incomplete says why an agent that ran did not finish its task, when its
+	// exit code doesn't show that. Empty otherwise.
+	Incomplete string
+	// Usage is set when Run has read it from the agent (ACP, Agy).
 	Usage *Usage
 	// Transcript is the ACP message log, one JSON line per message.
 	Transcript string
-	// Denied lists the permission requests the policy refused (ACP only).
+	// Denied lists the permission requests that were refused (ACP, Agy).
 	Denied []acp.Denial
 	// SessionID is the ACP session the prompt ran in; empty for exec profiles.
 	SessionID string
@@ -104,7 +112,14 @@ func Run(ctx context.Context, profile Profile, task Task) (Result, error) {
 	if profile.Transport == TransportACP {
 		return runACP(ctx, profile, task)
 	}
+	if profile.Agy {
+		return runAgy(ctx, profile, task)
+	}
+	return runExec(ctx, profile, task)
+}
 
+// runExec runs the worker's command once. ctx already carries the profile timeout.
+func runExec(ctx context.Context, profile Profile, task Task) (Result, error) {
 	args := make([]string, 0, len(profile.Args))
 	for _, arg := range profile.Args {
 		args = append(args, strings.ReplaceAll(arg, "{prompt}", task.Prompt))

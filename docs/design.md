@@ -62,7 +62,7 @@ A file can override one field of a profile and keep the rest. Unknown keys, bad 
 an unknown `output` or `prompt_via`, a new profile without `command`, an `arg` profile without
 `{prompt}`, a `stdin` profile with `{prompt}` and an unknown `default_profile` are errors
 naming the file. `output` picks the stdout parser:
-`text` (default for new profiles), `claude-json`, `cursor-json`.
+`text` (default for new profiles), `claude-json`, `cursor-json`, `agy-json`.
 
 ```yaml
 default_profile: cursor
@@ -99,8 +99,24 @@ run for real with codex-cli 0.180.0 on 2027-01-01:
 - `codex-ask` (`--sandbox read-only`): answered a `--facts` question. With the same flags, run
   directly, `touch` in the current folder failed with "Operation not permitted".
 
-Gemini, through the Antigravity CLI, waits for issue #51: that CLI can report success without
-an answer.
+Gemini runs through the Antigravity CLI with `output: agy-json` (issue #51, `runner.runAgy`).
+Facts from agy 1.6.4, checked in real runs on 2027-01-01:
+
+- In print mode an action that would need a permission is denied and ends the turn, with exit 0,
+  `"status":"SUCCESS"`, often an empty `response`, and the action in `denied_actions`. delegate
+  continues that conversation (`--conversation <id>` before the profile's own args) with a prompt
+  to finish without the action, at most 5 times. All turns share the profile's timeout.
+- `usage` counts the whole conversation, so the last turn's numbers are the run's. There is no cost.
+- Errors have `"status":"ERROR"` and the reason in `error`.
+- The README's profiles ran as they are. `gemini` fixed a bug and passed `--verify`, `gemini-ask`
+  answered a question; both were denied a file outside the worktree and finished in a second turn.
+  In the sandbox, a write to the home folder (`gemini`) or to the current folder (`gemini-ask`)
+  failed with "Operation not permitted", and `curl` was refused by policy.
+
+A run that ends with denied actions, another status, no reply or no JSON is `failed`, with the
+reason in `error`. `stdout.log` has the JSON of every turn. This is not a `ParseFunc`, because
+continuing needs a second process. `agy acp` is not used: it sends a command as `CommandLine`, which
+`internal/acp` doesn't read, so every command would be refused.
 
 ### `transport` and `acp_meta` (card 29)
 
@@ -259,7 +275,7 @@ message logged. The worker answered three isolation questions and wrote one file
   "verify": [{"cmd": "go test ./...", "exit": 0, "timed_out": false, "tail": "last 30 lines"}],
   "log_dir": "~/.local/state/delegate/runs/20261013-142900-ab12cd34",
   "question": "only when the worker asked one in a <delegate-question> block",
-  "error": "when status is error, or failed because an ask got no answer"
+  "error": "when status is error, or failed because the agent did not finish"
 }
 ```
 
@@ -285,10 +301,12 @@ mixed into `files_changed` with `--in-place`.
 changed file matches none of its entries (exact path, `dir/` or `dir/**`, or a
 `path.Match` glob). Like `verify`, it never changes `status`.
 
-`denied` appears only for ACP profiles, when the `permissions` policy refused a request:
+`denied` appears for `agy-json` profiles (only `tool` and `reason` are known) and for ACP
+profiles, when the `permissions` policy refused a request:
 `tool` is the request's title (or its kind), `input` the command or the paths, `reason`
-why. Like `verify`, it never changes `status`: the planner reads it to see why a worker
-could not run something.
+why. By itself it doesn't change `status`: the planner reads it to see why a worker
+could not run something. Only an `agy` run that still has no complete answer after its
+continues is `failed`.
 
 `verify` appears only with `--verify`: one entry per command, run with `sh -c` in
 the workdir after the worker, in order, all of them even after a failure, with
