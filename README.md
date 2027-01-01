@@ -482,8 +482,10 @@ profiles:
     timeout: 15m
 ```
 
-`codex` is for `delegate run`: it can write in the worktree and in temporary folders, and has
-no network. `codex-ask` is for `delegate ask`: it can't write at all. `--ignore-user-config`
+`codex` is for `delegate run`: the commands it runs can write in the worktree and in temporary
+folders, and have no network. `codex-ask` is for `delegate ask`: its commands can't write at
+all. That sandbox covers commands only: Codex can still search the web with its own tool, and
+it saves its sessions in `~/.codex` unless you add `"--ephemeral"`. `--ignore-user-config`
 keeps your own Codex settings and MCP servers out, so Codex uses its default model; add
 `"-m", "<model>"` to choose one. The result has no `usage`, because the output is plain text.
 
