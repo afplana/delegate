@@ -107,6 +107,7 @@ func TestParseCodexJSON_CutOff(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, reply.Text, "done")
 	assert.Nil(t, reply.Usage)
+	assert.Empty(t, reply.Failure, "it went on after the error")
 }
 
 // An error alone can be a retry. It is the reason only when nothing came after.
@@ -124,8 +125,9 @@ func TestParseCodexJSON_StreamThatEndsInAnError(t *testing.T) {
 }
 
 func TestParseCodexJSON_AddsUpTurns(t *testing.T) {
-	reply, err := runner.ParseCodexJSON(codexJSON + codexJSON)
+	reply, err := runner.ParseCodexJSON(codexLimit + codexJSON + codexJSON)
 
 	require.NoError(t, err)
+	assert.Empty(t, reply.Failure, "the last turn completed")
 	assert.Equal(t, &runner.Usage{InputTokens: 26834, OutputTokens: 1406, CacheReadTokens: 79146}, reply.Usage)
 }

@@ -89,13 +89,14 @@ func ParseCodexJSON(stdout string) (Reply, error) {
 		case "thread.started":
 			isCodex = true
 		case "item.completed":
+			lastError = "" // it went on, so the error was a retry
 			if event.Item.Type == "agent_message" {
 				reply.Text = event.Item.Text
 			}
 		case "turn.failed":
 			reply.Failure = event.Error.Message
 		case "error":
-			lastError = event.Message // may be a retry: see below
+			lastError = event.Message
 		case "turn.completed":
 			if reply.Usage == nil {
 				reply.Usage = &Usage{}
@@ -106,14 +107,14 @@ func ParseCodexJSON(stdout string) (Reply, error) {
 			reply.Usage.InputTokens += max(0, event.Usage.InputTokens-event.Usage.CachedInputTokens)
 			reply.Usage.OutputTokens += event.Usage.OutputTokens
 			reply.Usage.CacheReadTokens += event.Usage.CachedInputTokens
-			lastError = ""
+			reply.Failure, lastError = "", ""
 		}
 	}
 	if !isCodex {
 		return Reply{}, errors.New("parse codex json: no thread.started event")
 	}
 	if reply.Failure == "" {
-		reply.Failure = lastError // no completed turn came after it
+		reply.Failure = lastError // nothing came after it
 	}
 	return reply, nil
 }
