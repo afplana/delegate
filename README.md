@@ -423,8 +423,10 @@ minutes by default. Custom profiles: see the config file above.
 - `--in-place` works in your checkout instead (refused on `main`/`master`). Use it only with a
   worker you trust: it can change your repo's git config, which can name programs to run.
 - No progress output while the worker runs.
-- If your git config has a filter whose command is a script inside the repo, delegate runs the
-  worker's version of that script, outside its sandbox. Keep such scripts outside the repo.
+- Git filters from your config (`filter.<name>.clean`, for example) run in the checkout you
+  started from, so a filter script inside the repo is your version, not the worker's. Git that
+  you run yourself in a worker's worktree, `git diff` included, still runs the worker's version:
+  if your filters are scripts in the repo, look at `files_changed` for them first.
 - Uncommitted edits inside a submodule are not listed in `files_changed` or the diff: looking
   for them would run programs that the submodule's git config names. New commits in it are listed.
 - `--verify` commands run with your rights, outside the worker's sandbox, and usually run code

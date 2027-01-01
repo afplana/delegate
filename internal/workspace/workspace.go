@@ -44,6 +44,8 @@ type Workspace struct {
 	// rewrite Dir's .git file, so that is never followed. Empty in the user's own
 	// checkout.
 	GitDir string
+	// checkout is where git filters run, set with GitDir: see filterEnv.
+	checkout string
 }
 
 // Changes is what a worker changed relative to Workspace.Base.
@@ -78,7 +80,7 @@ func Prepare(ctx context.Context, opts Options) (Workspace, error) {
 		if branch == "main" || branch == "master" {
 			return Workspace{}, fmt.Errorf("refusing to run in place on %q: switch to a feature branch or drop --in-place", branch)
 		}
-		return Workspace{Dir: repo.Top, Branch: branch, Base: base, Dirty: dirty, GitDir: repo.gitDir}, nil
+		return Workspace{Dir: repo.Top, Branch: branch, Base: base, Dirty: dirty, GitDir: repo.gitDir, checkout: repo.checkout}, nil
 	}
 
 	var tree string
@@ -96,7 +98,7 @@ func Prepare(ctx context.Context, opts Options) (Workspace, error) {
 	if err != nil {
 		return Workspace{}, err
 	}
-	return Workspace{Dir: dir, Branch: branch, Base: base, Dirty: dirty, Snapshot: tree, GitDir: gitDir}, nil
+	return Workspace{Dir: dir, Branch: branch, Base: base, Dirty: dirty, Snapshot: tree, GitDir: gitDir, checkout: repo.filterDir()}, nil
 }
 
 // ignoreNested keeps git from running status inside nested repos, whose
@@ -117,6 +119,11 @@ func (w Workspace) gitEnv(ctx context.Context, env []string, stdin io.Reader, ar
 	if w.GitDir != "" {
 		base = append(base, "--git-dir="+w.GitDir, "--work-tree="+w.Dir)
 	}
+	filters, err := w.filterEnv(ctx)
+	if err != nil {
+		return "", err
+	}
+	env = append(env, filters...)
 	return gitOutput(ctx, w.Dir, env, stdin, append(base, args...)...)
 }
 
@@ -129,7 +136,7 @@ func Existing(ctx context.Context, repo Repo, dir, branch, base string) (Workspa
 	if err != nil || !info.IsDir() {
 		return Workspace{}, fmt.Errorf("workdir %s is gone: start a new run instead", dir)
 	}
-	w := Workspace{Dir: dir, Branch: branch, Base: base}
+	w := Workspace{Dir: dir, Branch: branch, Base: base, checkout: repo.filterDir()}
 	if sameDir(repo.Top, dir) {
 		w.GitDir = repo.gitDir
 	} else if w.GitDir, err = repo.worktreeGitDir(ctx, dir); err != nil {
@@ -188,7 +195,7 @@ func (w Workspace) Changes(ctx context.Context) (Changes, error) {
 
 // Diff returns the changes since Base or Snapshot as a patch, only those of path if it is
 // not empty. New files are in it once Changes has run. Diff programs set in git
-// config do not run; clean filters, such as Git LFS, do.
+// config do not run; clean filters, such as Git LFS, do (see filterEnv).
 func (w Workspace) Diff(ctx context.Context, path string) (string, error) {
 	args := []string{"diff", ignoreNested, shortNested, "--no-ext-diff", "--no-textconv", "--no-color", w.start(), "--"}
 	if path != "" {

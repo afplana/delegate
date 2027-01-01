@@ -588,12 +588,22 @@ process the worker left running can change it afterwards, just before you run gi
 between `clean`'s check and `git worktree remove`, which reads that file itself. Closing the
 `clean` case needs `--force` after our own check, which this project rules out.
 
-Clean filters from the user's own git config, such as Git LFS, still run. A worker that
-can write outside its worktree can change that config; delegate does not protect against
-it.
-A filter whose command is a file in the repo (`filter.x.clean = ./clean.sh`) runs the
-worker's version of that file, outside its sandbox, when delegate lists the changes. Use
-filter commands from outside the repo.
+**Git filters.** Filters from the user's own git config, such as Git LFS, still run: without
+them every filtered file would look changed. git runs them in the worktree, where
+`filter.x.clean = ./clean.sh` is the worker's file, outside its sandbox. So for a worker's
+worktree delegate overrides each `clean`, `smudge` and `process` command with the same one
+run in the user's checkout, and unsets the variables that point back to the worktree
+(`internal/workspace/filter.go`).
+- All filters, because the text of a command doesn't tell which files it uses
+  (`python3 -m tool` looks in the current folder too).
+- The checkout is where the run, or the first one of a chain of runs, was started, by delegate's
+  record. If it is gone, filters run in the main repo's git directory: a script isn't found
+  there, and git then uses the file as it is or, for a `required` filter, fails.
+- A filter that opens the file `%f` instead of reading stdin gets the user's file. git's
+  documentation rules that out.
+- A change the worker makes to the script has no effect on what delegate lists.
+- Not covered: git that a person or an agent runs in the worktree, and a worker that can write
+  outside its worktree, because it can change the config itself.
 
 **Workdir lock.** Every run and ask holds a non-blocking `flock` on its worktree until
 the result is saved, so two processes never work in it at once and `clean` keeps it. This

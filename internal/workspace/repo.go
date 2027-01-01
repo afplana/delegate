@@ -17,6 +17,9 @@ type Repo struct {
 	gitDir string
 	// snapshot is set with gitDir: the Workspace.Snapshot of that run.
 	snapshot string
+	// checkout is set with gitDir: the user's checkout that the run, or the chain
+	// of runs before it, started on.
+	checkout string
 }
 
 // Origin is where a run's worktree came from, by delegate's own record.
@@ -106,7 +109,14 @@ func (s Store) openWorktree(ctx context.Context, dir string) (Repo, error) {
 	if err := checkGitFile(dir, gitDir); err != nil {
 		return Repo{}, err
 	}
-	return Repo{Top: dir, gitDir: gitDir, snapshot: origin.Snapshot}, nil
+	repo := Repo{Top: dir, gitDir: gitDir, snapshot: origin.Snapshot, checkout: gitDir}
+	// The fallback has no scripts to find, but filters on PATH still work there.
+	common, err := repo.CommonDir(ctx)
+	if err != nil {
+		return Repo{}, err
+	}
+	repo.checkout = s.checkoutOf(origin.Repo, common)
+	return repo, nil
 }
 
 // git runs git on the repo and returns its output without surrounding space.
@@ -114,7 +124,7 @@ func (r Repo) git(ctx context.Context, args ...string) (string, error) {
 	if r.gitDir == "" {
 		return git(ctx, r.Top, args...)
 	}
-	out, err := Workspace{Dir: r.Top, GitDir: r.gitDir}.git(ctx, nil, args...)
+	out, err := Workspace{Dir: r.Top, GitDir: r.gitDir, checkout: r.checkout}.git(ctx, nil, args...)
 	return strings.TrimSpace(out), err
 }
 
