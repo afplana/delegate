@@ -46,7 +46,7 @@ func shutdownContext(parent context.Context) (context.Context, context.CancelFun
 // and the config is passed in so tests can use a fake worker.
 func runCommands(ctx context.Context, args []string, stdout, stderr io.Writer, cfg config.Config) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: delegate <run|resume|ask|fan|status|review|stats|clean|profiles|doctor|skill|mcp|version>")
+		fmt.Fprintln(stderr, "usage: delegate <run|resume|ask|fan|status|review|stats|clean|profiles|doctor|skill|hook|mcp|version>")
 		return 2
 	}
 	switch args[0] {
@@ -72,6 +72,8 @@ func runCommands(ctx context.Context, args []string, stdout, stderr io.Writer, c
 		return runDoctor(ctx, stdout, cfg)
 	case "skill":
 		return runSkill(args[1:], stdout, stderr)
+	case "hook":
+		return runHook(ctx, args[1:], os.Stdin, stdout, stderr, cfg)
 	case "mcp":
 		return runMCP(ctx, args[1:], stderr, cfg)
 	case "version":

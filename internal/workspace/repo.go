@@ -206,3 +206,39 @@ func sameDir(a, b string) bool {
 	infoB, errB := os.Stat(b)
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
+
+// IsCommitted reports whether a new worktree of HEAD would hold the file rel
+// with the content it has on disk. It compares object ids, so it runs no
+// filter, and git fetches nothing: the repo may be one whose config must not
+// run programs. A file with a filter or an encoding that git converts is
+// reported as different. Line endings are not checked: the text is the same.
+func (r Repo) IsCommitted(ctx context.Context, rel string) bool {
+	run := func(args ...string) (string, error) {
+		env := []string{"GIT_NO_LAZY_FETCH=1"}
+		// check-attr reads the index, which starts this program.
+		args = append([]string{"-c", "core.fsmonitor=false"}, args...)
+		if r.gitDir == "" {
+			return gitOutput(ctx, r.Top, env, nil, args...)
+		}
+		return Workspace{Dir: r.Top, GitDir: r.gitDir, checkout: r.checkout}.gitEnv(ctx, env, nil, args...)
+	}
+	committed, err := run("rev-parse", "--verify", "--quiet", "HEAD:"+filepath.ToSlash(rel))
+	if err != nil {
+		return false
+	}
+	onDisk, err := run("hash-object", "--no-filters", "--", rel)
+	if err != nil || onDisk != committed {
+		return false
+	}
+	attrs, err := run("check-attr", "-z", "filter", "working-tree-encoding", "--", rel)
+	if err != nil {
+		return false
+	}
+	fields := strings.Split(strings.TrimSuffix(attrs, "\x00"), "\x00") // path, attribute, value, ...
+	for i := 2; i < len(fields); i += 3 {
+		if fields[i] != "unspecified" && fields[i] != "unset" {
+			return false
+		}
+	}
+	return true
+}

@@ -270,6 +270,7 @@ git worktree remove <workdir> && git branch -d <branch>
 | `delegate profiles` | list profiles and whether each binary is on `PATH` |
 | `delegate doctor` | check git, the state dir, the default profile's binary, each ACP profile's login (no prompt sent); warn when the default profile's login is not checked (any but ACP) or the installed skill is stale |
 | `delegate skill install [--force]` | copy the embedded Claude Code skill into `~/.claude/skills/delegate/` |
+| `delegate hook read [--profile claude-haiku] [--max-lines 350]` | opt-in Claude Code hook that sends reads of large files to `delegate ask --facts` (see "Large-read hook" below) |
 | `delegate mcp --root <dir>...` | serve delegate to an MCP client over stdin and stdout (see "From any MCP client" below) |
 | `delegate version` | print the build version |
 
@@ -314,6 +315,48 @@ see what is new with `git diff HEAD`. Your checkout and staging area don't chang
 
 A follow-up works in the same worktree, so it doesn't see what you changed since: start a new
 ask for that.
+
+### Large-read hook: `delegate hook read`
+
+Claude Code can forget to use `--facts` and load a large file anyway. This opt-in
+[hook](https://code.claude.com/docs/en/hooks) stops that: when Claude reads a whole file of
+more than 350 lines, the read is denied and Claude gets the `delegate ask --facts` command
+to use instead. To turn it on, add this to `~/.claude/settings.json` (or merge it into the
+`hooks` you have):
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read",
+        "hooks": [
+          { "type": "command", "command": "delegate hook read || exit 1", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}
+```
+
+To turn it off, remove it again. Keep the `|| exit 1`: exit code 2 blocks a read, and that is
+what a delegate without this command returns. If Claude Code reports that it can't find
+`delegate`, use the full path (`which delegate`).
+
+Claude can always read a part of the file, with `offset` and `limit`, and that is enough to
+edit it. These are never blocked either:
+
+- files that the reader would not see as they are on disk: uncommitted changes, untracked or
+  ignored files, files with a git filter or encoding, files outside a git repo;
+- binary files, PDFs, notebooks, and files over 10 MB;
+- reads by a delegate worker, which can't start another delegate;
+- any read, when the profile's CLI is missing or the hook fails.
+
+`--profile` chooses the model Claude is told to ask, and `--max-lines` the limit. The model
+gets the code it reads, so choose a profile you may send that code to. Files read in the
+shell (`cat`, `sed`) are not covered.
+
+Every ask leaves a worktree behind; `delegate clean` removes the old ones.
 
 ### Several repos: `delegate fan`
 

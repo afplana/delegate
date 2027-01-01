@@ -13,7 +13,7 @@ Design: [docs/design.md](docs/design.md). Backlog: [docs/roadmap.md](docs/roadma
 
 | Path | What |
 |---|---|
-| `cmd/delegate/` | subcommands: `run`, `review`, `stats`, `clean`, `profiles`, `doctor`, `skill`, `version` |
+| `cmd/delegate/` | subcommands: `run`, `review`, `stats`, `clean`, `profiles`, `doctor`, `skill`, `hook`, `version` |
 | `internal/runner/` | runs one profile: prompt via arg or stdin, timeout, output parsers, `--verify` |
 | `internal/acp/` | Agent Client Protocol client for `transport: acp` profiles; `acptest/` is the fake agent |
 | `internal/workspace/` | worktree per run, diff, cleanup of old runs |
