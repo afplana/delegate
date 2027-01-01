@@ -157,7 +157,7 @@ func TestWithUserFile_Errors(t *testing.T) {
 	}{
 		{name: "bad duration", yaml: "profiles:\n  cursor:\n    timeout: soon\n", want: "profiles.cursor.timeout"},
 		{name: "unknown key", yaml: "profiles:\n  cursor:\n    comand: x\n", want: "comand"},
-		{name: "unknown output", yaml: "profiles:\n  cursor:\n    output: xml\n", want: `profiles.cursor.output: unknown "xml" (want text, claude-json, cursor-json, agy-json)`},
+		{name: "unknown output", yaml: "profiles:\n  cursor:\n    output: xml\n", want: `profiles.cursor.output: unknown "xml" (want text, claude-json, cursor-json, codex-json, agy-json)`},
 		{name: "new profile without command", yaml: "profiles:\n  x:\n    args: [\"{prompt}\"]\n", want: "profiles.x.command: required for a new profile"},
 		{name: "args without the prompt", yaml: "profiles:\n  x:\n    command: x\n    args: [\"-p\"]\n", want: "profiles.x.args: must contain {prompt}"},
 		{name: "unknown default", yaml: "default_profile: nope\n", want: `default_profile: unknown profile "nope"`},

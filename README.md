@@ -174,7 +174,7 @@ profiles:
     command: my-agent
     args: ["--headless"]
     prompt_via: stdin     # arg (default: replaces {prompt} in args) | stdin
-    output: text          # text | claude-json | cursor-json | agy-json
+    output: text          # text | claude-json | cursor-json | codex-json | agy-json
 ```
 
 Both CLIs run with `--output-format json`: delegate takes the worker's reply
@@ -495,16 +495,16 @@ Codex is not built in. To use it, log in with `codex login` and add these profil
 profiles:
   codex:
     command: codex
-    args: ["exec", "--ignore-user-config", "--sandbox", "workspace-write", "--color", "never", "-"]
+    args: ["exec", "--json", "--ignore-user-config", "--sandbox", "workspace-write", "--color", "never", "-"]
     prompt_via: stdin
-    output: text
+    output: codex-json
     timeout: 30m
 
   codex-ask:
     command: codex
-    args: ["exec", "--ignore-user-config", "--sandbox", "read-only", "--color", "never", "-"]
+    args: ["exec", "--json", "--ignore-user-config", "--sandbox", "read-only", "--color", "never", "-"]
     prompt_via: stdin
-    output: text
+    output: codex-json
     timeout: 15m
 ```
 
@@ -513,7 +513,12 @@ folders, and have no network. `codex-ask` is for `delegate ask`: its commands ca
 all. That sandbox covers commands only: Codex can still search the web with its own tool, and
 it saves its sessions in `~/.codex` unless you add `"--ephemeral"`. `--ignore-user-config`
 keeps your own Codex settings and MCP servers out, so Codex uses its default model; add
-`"-m", "<model>"` to choose one. The result has no `usage`, because the output is plain text.
+`"-m", "<model>"` to choose one.
+
+`output: codex-json` needs `--json` in `args`. It fills `usage`, without a cost, because Codex
+reports none. Codex also reports no tokens for a run that failed or was stopped, for example at
+your usage limit, so `delegate stats` leaves those out. Profiles with `output: text` from an
+earlier version still work, without `usage`.
 
 ### Gemini
 

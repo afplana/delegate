@@ -68,6 +68,7 @@ Every card ends the same way: `make check` green, then a commit.
 | `delegate ask` says when it can't see uncommitted changes, and `--include-dirty` shows them | ✅ [#60](https://github.com/afplana/delegate/issues/60) (Done 2026-12-29) |
 | Opt-in hook that sends large file reads to `delegate ask --facts` | ✅ [#62](https://github.com/afplana/delegate/issues/62) (Done 2027-01-01) |
 | Best-of-N: parallel runs, each verified, ranked | ✅ [#42](https://github.com/afplana/delegate/issues/42) (card 34) (Done 2027-01-01) |
+| `output: codex-json`: token counts for Codex runs | ✅ (Done 2027-01-01) |
 | Escalation ladder named by the caller | ⬜ [#43](https://github.com/afplana/delegate/issues/43) (card 35) |
 | `delegate a2a serve`: delegate as an A2A agent | ⬜ [#44](https://github.com/afplana/delegate/issues/44) (card 36) |
 | Remote A2A agent as a worker | ⬜ [#45](https://github.com/afplana/delegate/issues/45) (card 37) |

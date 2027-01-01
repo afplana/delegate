@@ -2,7 +2,9 @@ package runner
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 )
 
 // Usage is what one worker run consumed, as the worker CLI reports it.
@@ -11,7 +13,7 @@ type Usage struct {
 	OutputTokens     int64
 	CacheReadTokens  int64
 	CacheWriteTokens int64
-	// CostUSD is nil when the CLI reports no cost (Cursor).
+	// CostUSD is nil when the CLI reports no cost (Cursor, Codex).
 	CostUSD *float64
 }
 
@@ -42,6 +44,61 @@ func ParseClaudeJSON(stdout string) (string, *Usage, error) {
 		CacheWriteTokens: out.Usage.CacheCreationInputTokens,
 		CostUSD:          out.TotalCostUSD,
 	}, nil
+}
+
+// ParseCodexJSON reads `codex exec --json` output: one event per line. The
+// reply is the last agent message, followed by the error when the turn failed.
+// Codex reports no cost, and no usage for a turn that did not complete.
+func ParseCodexJSON(stdout string) (string, *Usage, error) {
+	var (
+		message, failure string
+		usage            *Usage
+		isCodex          bool
+	)
+	for line := range strings.Lines(stdout) {
+		var event struct {
+			Type string `json:"type"`
+			Item struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"item"`
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Usage struct {
+				InputTokens       int64 `json:"input_tokens"`
+				CachedInputTokens int64 `json:"cached_input_tokens"`
+				OutputTokens      int64 `json:"output_tokens"`
+			} `json:"usage"`
+		}
+		if json.Unmarshal([]byte(line), &event) != nil {
+			continue // a worker killed at its timeout leaves half a line
+		}
+		switch event.Type {
+		case "thread.started":
+			isCodex = true
+		case "item.completed":
+			if event.Item.Type == "agent_message" {
+				message = event.Item.Text
+			}
+		case "turn.failed":
+			failure = event.Error.Message
+		case "turn.completed":
+			usage = &Usage{
+				// input_tokens includes the cached ones; Usage keeps them apart.
+				InputTokens:     max(0, event.Usage.InputTokens-event.Usage.CachedInputTokens),
+				OutputTokens:    event.Usage.OutputTokens,
+				CacheReadTokens: event.Usage.CachedInputTokens,
+			}
+		}
+	}
+	if !isCodex {
+		return "", nil, errors.New("parse codex json: no thread.started event")
+	}
+	if message != "" && failure != "" {
+		message += "\n\n"
+	}
+	return message + failure, usage, nil
 }
 
 // ParseCursorJSON reads `cursor-agent -p --output-format json` output.

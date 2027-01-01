@@ -63,7 +63,7 @@ A file can override one field of a profile and keep the rest. Unknown keys, bad 
 an unknown `output` or `prompt_via`, a new profile without `command`, an `arg` profile without
 `{prompt}`, a `stdin` profile with `{prompt}` and an unknown `default_profile` are errors
 naming the file. `output` picks the stdout parser:
-`text` (default for new profiles), `claude-json`, `cursor-json`, `agy-json`.
+`text` (default for new profiles), `claude-json`, `cursor-json`, `codex-json`, `agy-json`.
 
 ```yaml
 default_profile: cursor
@@ -99,6 +99,14 @@ run for real with codex-cli 0.180.0 on 2027-01-01:
   the host.
 - `codex-ask` (`--sandbox read-only`): answered a `--facts` question. With the same flags, run
   directly, `touch` in the current folder failed with "Operation not permitted".
+
+`output: codex-json` reads the events of `codex exec --json` (`runner.ParseCodexJSON`). Facts from
+the source of codex-cli 0.180.0 (`exec_events.rs`, `protocol.rs`):
+
+- The reply is the last `agent_message` item. Codex prints the same message without `--json`.
+- `turn.completed` has the tokens of the run. `input_tokens` includes `cached_input_tokens`, so
+  delegate subtracts them: its `input_tokens` are the ones that were not cached, as for Claude.
+- `turn.failed` has the reason and no tokens. An `error` event alone can be a retry.
 
 Gemini runs through the Antigravity CLI with `output: agy-json` (issue #51, `runner.runAgy`).
 Facts from agy 1.6.4, checked in real runs on 2027-01-01:
