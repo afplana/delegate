@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -120,6 +121,10 @@ func runAll(ctx context.Context, f runFlags, profiles []string, cfg config.Confi
 	// a commit made in the meantime.
 	executions := make([]*execution, len(profiles))
 	for i, name := range profiles {
+		if ctx.Err() != nil {
+			results[i] = canceledResult(name, f.repo, f.group)
+			continue
+		}
 		f.profile = name
 		ex, failed := prepareRun(ctx, f, cfg, stderr)
 		if failed != nil {
@@ -136,8 +141,21 @@ func runAll(ctx context.Context, f runFlags, profiles []string, cfg config.Confi
 			continue
 		}
 		wg.Go(func() {
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+			}
+			// Checked here too: select picks at random when both are ready.
+			if ctx.Err() != nil {
+				defer ex.release()
+				ex.res.Status, ex.res.Error = "error", "canceled before the worker started"
+				results[i] = ex.res
+				if err := saveResult(ex.res); err != nil {
+					fmt.Fprintf(stderr, "delegate: save result: %v\n", err)
+				}
+				return
+			}
 			ex.start = time.Now() // the wait is not the worker's time
 			ex.res.StartedAt = ex.start.UTC().Format(time.RFC3339)
 			results[i] = workAndSave(ctx, *ex, stderr)
@@ -191,14 +209,19 @@ func failedChecks(r result) int {
 var diffLines = regexp.MustCompile(`(\d+) (?:insertion|deletion)`)
 
 // changedLines adds up the insertions and deletions of a git shortstat line.
+// A change without lines (a binary file, a rename) counts as the largest: its
+// real size is unknown, so it must not win as the smallest.
 func changedLines(diffstat string) int {
 	total := 0
 	for _, m := range diffLines.FindAllStringSubmatch(diffstat, -1) {
 		n, err := strconv.Atoi(m[1])
 		if err != nil {
-			continue // more digits than an int holds
+			return math.MaxInt // more digits than an int holds
 		}
 		total += n
+	}
+	if total == 0 {
+		return math.MaxInt
 	}
 	return total
 }

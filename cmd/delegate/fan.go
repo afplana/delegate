@@ -176,11 +176,7 @@ func runSlices(ctx context.Context, m fan.Manifest, contract string, events bool
 			}
 			// Checked here too: select picks at random when both are ready.
 			if ctx.Err() != nil {
-				results[i] = result{
-					RunID: newRunID(time.Now()), Profile: s.Profile, Repo: absPath(s.Repo), Group: m.Group,
-					StartedAt: time.Now().UTC().Format(time.RFC3339), Status: "error",
-					Error: "canceled before start", FilesChanged: []string{},
-				}
+				results[i] = canceledResult(s.Profile, s.Repo, m.Group)
 				return
 			}
 			results[i] = execute(ctx, runFlags{
@@ -200,6 +196,17 @@ func runSlices(ctx context.Context, m fan.Manifest, contract string, events bool
 	}
 	wg.Wait()
 	return results
+}
+
+// canceledResult is the result of a run in a group that was canceled before
+// anything was created for it.
+func canceledResult(profile, repo, group string) result {
+	now := time.Now()
+	return result{
+		RunID: newRunID(now), Profile: profile, Repo: absPath(repo), Group: group,
+		StartedAt: now.UTC().Format(time.RFC3339), Status: "error",
+		Error: "canceled before start", FilesChanged: []string{},
+	}
 }
 
 // groupStatus: error if any run errored; ok only when every run is ok and

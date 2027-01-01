@@ -156,6 +156,7 @@ func TestBest_UsageErrors(t *testing.T) {
 		want string
 	}{
 		"no check":           {[]string{"--n", "2", "--profile", "small"}, "--verify"},
+		"blank check":        {[]string{"--n", "2", "--verify", "true", "--verify", " "}, "--verify"},
 		"zero":               {append([]string{"--n", "0"}, check...), "--n"},
 		"too many":           {append([]string{"--n", "9"}, check...), "--n"},
 		"too many profiles":  {append([]string{"--profile", "a,b,c,d,e,f,g,h,i"}, check...), "8"},
@@ -210,6 +211,8 @@ func TestRankRuns(t *testing.T) {
 		{RunID: "one red", Status: "ok", FilesChanged: changed, Verify: red, Diffstat: "9 files changed, 900 insertions(+)"},
 		{RunID: "idle", Status: "ok", Verify: green},
 		{RunID: "stray", Status: "ok", FilesChanged: changed, Verify: green, OutOfScope: []string{"x"}, Diffstat: "1 file changed, 1 insertion(+)"},
+		{RunID: "binary", Status: "ok", FilesChanged: changed, Verify: green, Diffstat: "1 file changed, 0 insertions(+), 0 deletions(-)"},
+		{RunID: "huge", Status: "ok", FilesChanged: changed, Verify: green, Diffstat: "1 file changed, 99999999999999999999 insertions(+)"},
 		{RunID: "12 lines", Status: "ok", FilesChanged: changed, Verify: green, Diffstat: "1 file changed, 2 insertions(+), 10 deletions(-)"},
 		{RunID: "11 lines", Status: "ok", FilesChanged: changed, Verify: green, Diffstat: "3 files changed, 11 insertions(+)"},
 		{RunID: "11 lines too", Status: "ok", FilesChanged: changed, Verify: green, Diffstat: "1 file changed, 11 deletions(-)"},
@@ -221,7 +224,7 @@ func TestRankRuns(t *testing.T) {
 	for _, r := range runs {
 		got = append(got, r.RunID)
 	}
-	assert.Equal(t, []string{"11 lines", "11 lines too", "12 lines", "stray", "one red", "two red", "asks", "idle", "timeout", "error"}, got)
+	assert.Equal(t, []string{"11 lines", "11 lines too", "12 lines", "binary", "huge", "stray", "one red", "two red", "asks", "idle", "timeout", "error"}, got)
 }
 
 // Four runs, three at a time: the fourth starts after a commit in the repo,
@@ -255,8 +258,13 @@ func TestBest_CanceledStillPrintsEveryRun(t *testing.T) {
 	var g groupResult
 	require.NoError(t, json.Unmarshal(out.Bytes(), &g), errOut.String())
 	require.Len(t, g.Runs, 4)
+	waiting := 0
 	for _, r := range g.Runs {
 		assert.NotEqual(t, "ok", r.Status)
-		assert.NotEmpty(t, r.RunID)
+		assert.FileExists(t, filepath.Join(r.LogDir, "result.json"))
+		if r.Error == "canceled before the worker started" {
+			waiting++
+		}
 	}
+	assert.Equal(t, 1, waiting, "the run that waited for its turn never starts")
 }

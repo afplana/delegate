@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -155,8 +156,9 @@ func runTask(ctx context.Context, args []string, stdout, stderr io.Writer, cfg c
 		return 2
 	}
 	if len(profiles) > 1 {
-		if len(f.verify) == 0 {
-			fmt.Fprintln(stderr, "delegate run: several runs need at least one --verify: without a check there is nothing to rank them by")
+		blank := func(cmd string) bool { return strings.TrimSpace(cmd) == "" }
+		if len(f.verify) == 0 || slices.ContainsFunc(f.verify, blank) {
+			fmt.Fprintln(stderr, "delegate run: several runs need a --verify command, and none may be empty: without a check there is nothing to rank them by")
 			return 2
 		}
 		if f.inPlace {

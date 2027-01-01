@@ -259,12 +259,12 @@ tokens. `--verify` is required, because delegate ranks by facts and never judges
    timed out, and last those that could not start
 2. fewest failed `--verify` commands
 3. fewest `out_of_scope` files
-4. fewest changed lines
+4. fewest changed lines; a change without lines, such as a binary file, goes last
 
 `status` is `ok` only if the first run finished with a change and passed every check. Review
 `runs[0]`. The others come without `summary` and `tail`; `delegate status <run_id>` prints all
 of one. The group is called `best-of-<number of runs>`, so `delegate status best-of-3` prints the
-newest one. Profiles that don't exist or aren't installed stop everything before the first
+newest one of that size, from any repo. Profiles that don't exist or aren't installed stop everything before the first
 worker starts.
 
 A small diff can still be the wrong one: passing the checks is not a review. Checks also run
