@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -14,23 +13,24 @@ import (
 // part of the command, so that no path needs quoting for both sh and git.
 const filterDirVar = "DELEGATE_FILTER_DIR"
 
-// filterEnv returns settings for git that run the user's filters in w.checkout.
+// filterSettings returns git flags, and the environment they need, that make git
+// run the user's filters in w.checkout.
 //
 // git runs the filters of the user's config (filter.<name>.clean and so on) in the
 // worktree, so "./clean.sh" there is the worker's file, and outside its sandbox.
 // From the user's own checkout the same command runs the user's file. Which files
 // a command uses can't be told from its text, so this covers all of them. A filter
 // gets the content on stdin and git's documentation tells it not to open the file.
-func (w Workspace) filterEnv(ctx context.Context) ([]string, error) {
+func (w Workspace) filterSettings(ctx context.Context) (flags, env []string, err error) {
 	if w.GitDir == "" {
-		return nil, nil // the user's own checkout
+		return nil, nil, nil // the user's own checkout
 	}
 	if w.checkout == "" {
-		return nil, errors.New("no checkout to run git filters in")
+		return nil, nil, errors.New("no checkout to run git filters in")
 	}
 	list, err := gitOutput(ctx, w.Dir, nil, nil, "--git-dir="+w.GitDir, "config", "--null", "--list")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	commands := map[string]string{} // the last value of a setting counts
 	for entry := range strings.SplitSeq(list, "\x00") {
@@ -40,9 +40,7 @@ func (w Workspace) filterEnv(ctx context.Context) ([]string, error) {
 		}
 	}
 
-	// Not -c: a filter's name may contain "=".
-	count, _ := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
-	env := []string{filterDirVar + "=" + w.checkout}
+	env = []string{filterDirVar + "=" + w.checkout}
 	for name, command := range commands {
 		if command == "" {
 			continue // switched off
@@ -50,10 +48,13 @@ func (w Workspace) filterEnv(ctx context.Context) ([]string, error) {
 		// git names the worktree in these variables, and a script that asks git
 		// where it is would go back there.
 		command = `cd "$` + filterDirVar + `" && unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX && {` + "\n" + command + "\n}"
-		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", count, name), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", count, command))
-		count++
+		// As strong as -c, so it also wins from settings in delegate's environment,
+		// and unlike -c it allows "=" in a filter's name.
+		variable := fmt.Sprintf("DELEGATE_FILTER_%d", len(flags))
+		flags = append(flags, "--config-env="+name+"="+variable)
+		env = append(env, variable+"="+command)
 	}
-	return append(env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", count)), nil
+	return flags, env, nil
 }
 
 // filterDir is where filters run for a worktree that starts from r.

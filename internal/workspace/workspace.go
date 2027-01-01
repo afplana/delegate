@@ -44,7 +44,7 @@ type Workspace struct {
 	// rewrite Dir's .git file, so that is never followed. Empty in the user's own
 	// checkout.
 	GitDir string
-	// checkout is where git filters run, set with GitDir: see filterEnv.
+	// checkout is where git filters run, set with GitDir: see filterSettings.
 	checkout string
 }
 
@@ -119,11 +119,11 @@ func (w Workspace) gitEnv(ctx context.Context, env []string, stdin io.Reader, ar
 	if w.GitDir != "" {
 		base = append(base, "--git-dir="+w.GitDir, "--work-tree="+w.Dir)
 	}
-	filters, err := w.filterEnv(ctx)
+	flags, filters, err := w.filterSettings(ctx)
 	if err != nil {
 		return "", err
 	}
-	env = append(env, filters...)
+	base, env = append(base, flags...), append(env, filters...)
 	return gitOutput(ctx, w.Dir, env, stdin, append(base, args...)...)
 }
 
@@ -195,7 +195,7 @@ func (w Workspace) Changes(ctx context.Context) (Changes, error) {
 
 // Diff returns the changes since Base or Snapshot as a patch, only those of path if it is
 // not empty. New files are in it once Changes has run. Diff programs set in git
-// config do not run; clean filters, such as Git LFS, do (see filterEnv).
+// config do not run; clean filters, such as Git LFS, do (see filterSettings).
 func (w Workspace) Diff(ctx context.Context, path string) (string, error) {
 	args := []string{"diff", ignoreNested, shortNested, "--no-ext-diff", "--no-textconv", "--no-color", w.start(), "--"}
 	if path != "" {

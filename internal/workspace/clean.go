@@ -93,11 +93,12 @@ func RemoveStale(ctx context.Context, s Stale) error {
 	if err := s.ws.dropSnapshot(ctx); err != nil {
 		return fmt.Errorf("kept worktree: %w", err)
 	}
-	filters, err := s.ws.filterEnv(ctx) // it runs status in the worktree
+	flags, env, err := s.ws.filterSettings(ctx) // it runs status in the worktree
 	if err != nil {
 		return fmt.Errorf("kept worktree: %w", err)
 	}
-	if _, err := gitOutput(ctx, s.Repo, filters, nil, "--git-dir="+s.common, "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "worktree", "remove", s.Dir); err != nil {
+	flags = append(flags, "--git-dir="+s.common, "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull)
+	if _, err := gitOutput(ctx, s.Repo, env, nil, append(flags, "worktree", "remove", s.Dir)...); err != nil {
 		return fmt.Errorf("kept worktree: %w", err)
 	}
 	if _, err := git(ctx, s.Repo, "--git-dir="+s.common, "branch", "-d", s.Branch); err != nil {

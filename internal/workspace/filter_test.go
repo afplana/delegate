@@ -245,21 +245,29 @@ func TestFilter_WithoutTheUsersCheckoutNoScriptRuns(t *testing.T) {
 	assert.Contains(t, changes.Files, "text.up")
 }
 
-func TestFilter_KeepsSettingsFromTheEnvironment(t *testing.T) {
-	repo := filterRepo(t)
-	gittest.Run(t, repo, "config", "unset", "filter.a=b.c.clean")
-	t.Setenv("GIT_CONFIG_COUNT", "1")
-	t.Setenv("GIT_CONFIG_KEY_0", "filter.a=b.c.clean")
-	t.Setenv("GIT_CONFIG_VALUE_0", "./clean.sh")
-	ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: "run1", WorktreeRoot: t.TempDir()})
-	require.NoError(t, err)
-	marker := hijack(t, ws.Dir)
+func TestFilter_CoversSettingsFromTheEnvironment(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"variables": {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "filter.a=b.c.clean", "GIT_CONFIG_VALUE_0": "./clean.sh"},
+		// What `git -c` sets for a git alias that starts delegate.
+		"git -c": {"GIT_CONFIG_PARAMETERS": "'filter.a=b.c.clean'='./clean.sh'"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			repo := filterRepo(t)
+			gittest.Run(t, repo, "config", "unset", "filter.a=b.c.clean")
+			for key, value := range env {
+				t.Setenv(key, value)
+			}
+			ws, err := workspace.Prepare(t.Context(), workspace.Options{Repo: open(t, repo), RunID: "run1", WorktreeRoot: t.TempDir()})
+			require.NoError(t, err)
+			marker := hijack(t, ws.Dir)
 
-	diff, err := ws.Diff(t.Context(), "text.up")
+			diff, err := ws.Diff(t.Context(), "text.up")
 
-	require.NoError(t, err)
-	assert.NoFileExists(t, marker)
-	assert.Contains(t, diff, "+TWO")
+			require.NoError(t, err)
+			assert.NoFileExists(t, marker)
+			assert.Contains(t, diff, "+TWO")
+		})
+	}
 }
 
 // The filter most people have. CI has git-lfs; a laptop may not.
