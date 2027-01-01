@@ -347,7 +347,7 @@ Claude can always read a part of the file, with `offset` and `limit`, and that i
 edit it. These are never blocked either:
 
 - files that the reader would not see as they are on disk: uncommitted changes, untracked or
-  ignored files, files with a git filter, files outside a git repo;
+  ignored files, files with a git filter or encoding, files outside a git repo;
 - binary files, PDFs, notebooks, and files over 10 MB;
 - reads by a delegate worker, which can't start another delegate;
 - any read, when the profile's CLI is missing or the hook fails.

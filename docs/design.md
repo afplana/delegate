@@ -414,8 +414,9 @@ another model and returns its answer in the one-line result: `"kind": "ask"`,
   skill can only suggest `--facts`, a hook can refuse the full read. Decisions:
   - *Only files the reader sees as they are.* The blob in `HEAD` must equal the file on disk,
     compared by object id with `--no-filters` and without fetching: a hook runs on every read,
-    in any repo, so nothing from that repo's config may run. A file with a git filter counts
-    as different: the checkout could change it. Anything else is allowed, so an
+    in any repo, so nothing from that repo's config may run. A file with a git filter or
+    a `working-tree-encoding` counts as different, because a checkout changes it. Line endings
+    are not compared, and attributes come from the checkout, not from `HEAD`. Anything else is allowed, so an
     untracked secret is never suggested for another model, and a file being edited is not
     answered from its old version.
   - *Never in the way.* Every mistake exits 1, because Claude Code blocks on 2. A missing CLI,
