@@ -158,6 +158,15 @@ If a `Read` is denied with a `delegate ask --facts` command, the user has turned
 delegate's large-read hook. Run that command with your question in it, or call `Read` with
 `offset` and `limit` when you need the text itself. Don't get around it with `cat`.
 
+## Several tries at one plan
+
+Only when the user asks for it, since every try costs a full run: `delegate run --n 3 ...` (one
+profile) or `--profile a,b,c` (one run each), with the plan's acceptance commands as `--verify`
+(required). It prints one group line with `runs` ranked best first by checks, scope and diff
+size. Review `runs[0]` as usual (§ 3): first place means it passed the checks, not that it is
+right. If it has a real problem, look at `runs[1]` before you report
+(`delegate status <run_id>` has its `summary` and `tail`). It still counts as one round.
+
 ## Several repos
 
 When one feature spans repos, write the shared contract first (the API, event

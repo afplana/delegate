@@ -139,20 +139,26 @@ func precheck(ctx context.Context, m fan.Manifest, cfg config.Config) error {
 			bad("%v", err)
 			continue
 		}
-		name := s.Profile
-		if name == "" {
-			name = repoCfg.Default
-		}
-		profile, err := config.Lookup(repoCfg.Profiles, name)
-		if err != nil {
-			bad("%v", err)
-			continue
-		}
-		if _, err := findCommand(repoCfg, profile, s.Profile == ""); err != nil {
+		if err := checkProfile(repoCfg, s.Profile); err != nil {
 			bad("%v", err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// checkProfile reports whether the profile called name exists and its CLI is
+// installed. An empty name means the default profile.
+func checkProfile(cfg config.Config, name string) error {
+	isDefault := name == ""
+	if isDefault {
+		name = cfg.Default
+	}
+	profile, err := config.Lookup(cfg.Profiles, name)
+	if err != nil {
+		return err
+	}
+	_, err = findCommand(cfg, profile, isDefault)
+	return err
 }
 
 // runSlices runs every slice, at most m.Parallel at a time, and returns the
@@ -170,11 +176,7 @@ func runSlices(ctx context.Context, m fan.Manifest, contract string, events bool
 			}
 			// Checked here too: select picks at random when both are ready.
 			if ctx.Err() != nil {
-				results[i] = result{
-					RunID: newRunID(time.Now()), Profile: s.Profile, Repo: absPath(s.Repo), Group: m.Group,
-					StartedAt: time.Now().UTC().Format(time.RFC3339), Status: "error",
-					Error: "canceled before start", FilesChanged: []string{},
-				}
+				results[i] = canceledResult(s.Profile, s.Repo, m.Group)
 				return
 			}
 			results[i] = execute(ctx, runFlags{
@@ -194,6 +196,17 @@ func runSlices(ctx context.Context, m fan.Manifest, contract string, events bool
 	}
 	wg.Wait()
 	return results
+}
+
+// canceledResult is the result of a run in a group that was canceled before
+// anything was created for it.
+func canceledResult(profile, repo, group string) result {
+	now := time.Now()
+	return result{
+		RunID: newRunID(now), Profile: profile, Repo: absPath(repo), Group: group,
+		StartedAt: now.UTC().Format(time.RFC3339), Status: "error",
+		Error: "canceled before start", FilesChanged: []string{},
+	}
 }
 
 // groupStatus: error if any run errored; ok only when every run is ok and
