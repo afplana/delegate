@@ -569,8 +569,8 @@ like `fan`'s, named `best-of-<n>`, with the runs ranked best first. The plan, th
 profile are checked before any worktree exists. All worktrees are made before the first worker
 starts, so a run that waits for its turn (three run at a time) has the same base as the others.
 
-Order: how the run ended, failed checks, `out_of_scope` files, changed lines. Ties keep the
-order of the command line.
+Order: how the run ended, failed checks, `out_of_scope` files, changed lines (a change
+without lines, such as a binary file, last). Ties keep the order of the command line.
 
 Decisions:
 

@@ -245,11 +245,20 @@ func TestBest_EveryRunStartsFromTheSameCommit(t *testing.T) {
 
 func TestBest_CanceledStillPrintsEveryRun(t *testing.T) {
 	e := newBestEnv(t)
-	p := fakeWorker(`sleep 30`)["fake"]
+	started := t.TempDir()
+	p := fakeWorker(`touch "` + started + `/$$"; exec sleep 30`)["fake"]
 	p.Name = "slow"
 	e.profiles["slow"] = p
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	go func() { // cancel once three workers run and the fourth waits
+		for ctx.Err() == nil {
+			if workers, err := os.ReadDir(started); err == nil && len(workers) == 3 {
+				cancel()
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
 
 	var out, errOut bytes.Buffer
 	code := runCommands(ctx, []string{"run", "--task", e.plan, "--repo", e.repo, "--n", "4", "--profile", "slow", "--verify", "true"}, &out, &errOut, withProfiles(e.profiles))
