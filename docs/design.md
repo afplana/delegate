@@ -101,7 +101,8 @@ run for real with codex-cli 0.180.0 on 2027-01-01:
   directly, `touch` in the current folder failed with "Operation not permitted".
 
 `output: codex-json` reads the events of `codex exec --json` (`runner.ParseCodexJSON`). Facts from
-the source of codex-cli 0.180.0 (`exec_events.rs`, `protocol.rs`):
+the source of codex-cli 0.180.0 (`exec_events.rs`, `protocol.rs`). A real `run` and a real `ask` on
+2027-01-02 confirmed the reply and the token counts:
 
 - The reply is the last `agent_message` item. Codex prints the same message without `--json`.
 - `turn.completed` has the tokens of the run. `input_tokens` includes `cached_input_tokens`, so
