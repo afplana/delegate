@@ -46,6 +46,7 @@ var outputs = map[string]runner.ParseFunc{
 	"text":        nil,
 	"claude-json": runner.ParseClaudeJSON,
 	"cursor-json": runner.ParseCursorJSON,
+	"codex-json":  runner.ParseCodexJSON,
 	outputAgy:     nil,
 }
 
@@ -227,7 +228,7 @@ func mergeProfile(profiles map[string]runner.Profile, name string, fp fileProfil
 	if fp.Output != nil {
 		parse, ok := outputs[*fp.Output]
 		if !ok {
-			return runner.Profile{}, fmt.Errorf(".output: unknown %q (want text, claude-json, cursor-json, agy-json)", *fp.Output)
+			return runner.Profile{}, fmt.Errorf(".output: unknown %q (want text, claude-json, cursor-json, codex-json, agy-json)", *fp.Output)
 		}
 		profile.Parse = parse
 		profile.Agy = *fp.Output == outputAgy

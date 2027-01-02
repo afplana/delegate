@@ -517,9 +517,12 @@ func work(ctx context.Context, ex execution, stderr io.Writer) (final result) {
 	} else if profile.Parse != nil {
 		// A parse failure is not delegate's failure: a worker that crashed
 		// early prints plain text, which is still the best reply there is.
-		if text, u, err := profile.Parse(out.Output); err == nil {
-			reply = text
-			res.Usage = usageOf(u)
+		if parsed, err := profile.Parse(out.Output); err == nil {
+			reply = parsed.Text
+			res.Usage = usageOf(parsed.Usage)
+			if parsed.Failure != "" {
+				out.Incomplete = parsed.Failure
+			}
 		}
 	}
 	if ex.ask {
